@@ -266,7 +266,7 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
       <li>Bozuk parçayı (yanmış entegre, soğuk lehim, kopuk yol) dosyadan bilemez; bu, kart üzerinde ölçümle bulunur.</li>
       <li>Resimden, fotoğraftan ya da telefon kartı gibi proje dosyası olmayan kartlardan denetim yapamaz.</li>
       <li>Kapalı biçimli projeleri (OrCAD, Allegro, PADS, Xpedition, Proteus gibi) doğrudan okuyamaz; bu programlardan IPC-2581 ya da bağlantı listesi çıktısı alınmalıdır.</li>
-      <li>Üretim dosyalarını (Gerber, delme dosyası), lehim maskesini ve baskı yazılarını denetlemez.</li>
+      <li>Üretim dosyalarını (Gerber, delme dosyası) ve baskı yazılarını denetlemez. Şebeke gerilimli kartta güvenlik uzaklıklarını ölçmez.</li>
       <li>Parça kütüphanesinde olmayan parçaların bacak sırasını üretici belgesiyle karşılaştıramaz; bunları yukarıdaki listede adlarıyla gösterir.</li>
       <li>Devre bilgisi kuralları parça türünü ve gerilimleri adlardan çıkarır. Bu yüzden o bulgular Muhtemel olarak işaretlenir.</li>
     </ul>
@@ -853,6 +853,9 @@ function projeKur(dosyalar, secenek = {}) {
   }
   if (proYolu) {
     proje.proYolu = proYolu;
+    // Özel tasarım kuralları projeyle aynı adlı dosyadadır; KiCad başka adlısını okumaz.
+    const druYolu = proYolu.replace(/\.kicad_pro$/i, '.kicad_dru');
+    if (proje.dosyalar.has(druYolu)) proje.dru = { yol: druYolu, metin: proje.dosyalar.get(druYolu) };
     try { proje.pro = JSON.parse(proje.dosyalar.get(proYolu)); } catch { proje.uyarilar.push({ kod: 'PRO_BOZUK', ileti: `Proje dosyası okunamadı: ${proYolu}` }); }
   }
 
@@ -2836,6 +2839,9 @@ function adindanGerilim(ad) {
   // +5V, 12V, 3.3V, +5VA (sondaki tek harf: analog / sayısal ayrımı)
   m = /(^|[^0-9A-Z.])([+-]?)(\d+(?:[.,]\d+)?)V([ADP])?(?![A-Z0-9])/.exec(s);
   if (m) return (m[2] === '-' ? -1 : 1) * Number(m[3].replace(',', '.'));
+  // +3VSB, +5VUSB, +3VSBA: baştaki + besleme adı olduğunu söyler, harf eki kolun adıdır
+  m = /^\+(\d+(?:[.,]\d+)?)V_?[A-Z]+\d?$/.exec(s);
+  if (m) return Number(m[1].replace(',', '.'));
   // V3P3, VDD_1P8: rakam + P + rakam
   m = /(^|_)(?:V|VDD|VCC|AVDD|DVDD)_?(\d)P(\d)(?![0-9])/.exec(s);
   if (m) return Number(`${m[2]}.${m[3]}`);
@@ -3463,6 +3469,7 @@ function uzOku(d, kilif, hatAdlari) {
     delik: 0, delikEn: 0, delikBoy: 0,
     katmanBicimleri: null,   // KiCad 9+: katmana göre değişen uç biçimi ("Inner" bütün iç katmanlar demektir)
     yerelAciklik: sayiYa(deger(d, 'clearance', null)),
+    maskePayi: sayiYa(deger(d, 'solder_mask_margin', null)),
     kullanilmayaniKaldir: evetMi(d, 'remove_unused_layers'), uclariKoru: evetMi(d, 'keep_end_layers'),
     kilif,
   };
@@ -3498,6 +3505,7 @@ function kilifOku(d, hatAdlari) {
     nitelikler: [], uclar: [], kenarParcalari: [], kenarSekilleri: [],
     avlu: { 'F.CrtYd': [], 'B.CrtYd': [] },   // parçanın kapladığı alanın sınır parçaları (yüzüne göre)
     yerelAciklik: sayiYa(deger(d, 'clearance', null)),
+    maskePayi: sayiYa(deger(d, 'solder_mask_margin', null)),   // lehim maskesi açıklığının uçtan taşma payı (mm)
     hatBagiObekleri: [],   // [[uç numaraları], ...] — aynı öbekteki uçlar bilerek birbirine değer
     bakirCizim: 0,
     bakirCizimler: [],     // { katman, hat, sekiller }
@@ -3602,6 +3610,7 @@ function kartOku(metin, dosyaAdi = '') {
     dosyaAdi,
     surum: Number(deger(kok, 'version', '0')),
     kalinlik: 1.6,
+    maskePayi: 0, maskeEnAz: 0, maskeKopruIzni: false,
     bakirKatmanlar: [],  // sırayla: F.Cu, In1.Cu ..., B.Cu
     kiliflar: [],
     izler: [],           // { x1,y1,x2,y2, en, katman, hat }
@@ -3615,6 +3624,8 @@ function kartOku(metin, dosyaAdi = '') {
   };
   const genel = cocuk(kok, 'general');
   if (genel) kart.kalinlik = sayi(deger(genel, 'thickness', '1.6'), 1.6);
+  const kurulum = cocuk(kok, 'setup');
+  if (kurulum) { kart.maskePayi = sayi(deger(kurulum, 'pad_to_mask_clearance', '0')); kart.maskeEnAz = sayi(deger(kurulum, 'solder_mask_min_width', '0')); kart.maskeKopruIzni = evetMi(kurulum, 'allow_soldermask_bridges_in_footprints'); }
   const kl = cocuk(kok, 'layers');
   if (kl) {
     for (let i = 1; i < kl.length; i++) {
@@ -3745,8 +3756,14 @@ function kartEkKurallari(c) {
   parcaAlanlari(c);
   bostaBakir(c);
   yasakBolgeler(c);
+  maskeKoprusu(c);
 }
 
+/** Hat bağı kılıfının bilerek birleştirdiği hatlar; kılıf hat bağı değilse null. */
+function bagHatlari(kilif) {
+  if (!kilif?.hatBagiObekleri.length) return null;
+  return new Set(kilif.uclar.filter((u) => u.hat && kilif.hatBagiObekleri.some((ob) => ob.includes(u.numara))).map((u) => u.hat));
+}
 const bosHatMi = (h) => h.startsWith('unconnected-(');
 const neAdi = (o) => (o.tip === 'uc' ? `${o.ad} ucu` : o.tip === 'iz' ? 'izi' : o.tip === 'gecis' ? 'geçişi' : 'bakır çizimi');
 const hatAdi = (h) => (h ? `"${hatGorunenAd(h)}"` : 'hatsız');
@@ -3764,9 +3781,17 @@ function dolguAcikligi(c) {
   const taban = ayar.enKucukAciklik ?? 0;
   /** Uç ya da kılıfın kendi değeri her şeyin önündedir; yoksa hat sınıfı ile bölgenin kendi değerinin büyüğü. */
   // Çevrilen kartta dolgunun kendi açıklık kuralı dosyadan aktarılmaz; yalnız üretimin yapamayacağı kadar dar olan bildirilir.
-  const ogeKurali = (o, b) => { if (c.cevrilmis) return Math.min(0.1, Math.max(sinifKurali(o.hat, b.hat), taban)); const y = c.yerelAciklik(o); return Math.max(y || Math.max(sinifKurali(o.hat, b.hat), b.yerelAciklik ?? 0), taban); };
+  // Özel kural dosyasındaki uyan kural, uç ya da kılıfın kendi değeri dışında hepsinin yerine geçer.
+  const yalin = (mm) => ({ mm, ad: '', belirsiz: [] });
+  const bolgeOgesi = new Map(), bo = (b) => { let o = bolgeOgesi.get(b); if (!o) bolgeOgesi.set(b, o = { tip: 'bolge', hat: b.hat, kimlik: b }); return o; };
+  const ogeKurali = (o, b, katman) => {
+    if (c.cevrilmis) return yalin(Math.min(0.1, Math.max(sinifKurali(o.hat, b.hat), taban)));
+    const y = c.yerelAciklik(o);
+    if (y) return yalin(Math.max(y, taban));
+    return c.ozelUygula(o, bo(b), katman, Math.max(sinifKurali(o.hat, b.hat), b.yerelAciklik ?? 0, taban));
+  };
   const denetle = ayar.proVar && !ayar.kapali.has('clearance');
-  let enBuyuk = Math.max(taban, ayar.delikAciklik ?? 0);
+  let enBuyuk = Math.max(taban, ayar.delikAciklik ?? 0, c.enBuyukOzel);
   for (const s of ayar.siniflar) if (typeof s.clearance === 'number') enBuyuk = Math.max(enBuyuk, s.clearance);
 
   const degen = new Map();  // "hat\0hat" -> { o, b, katman, x, y, adet } : dolgu başka hattın bakırına değiyor
@@ -3775,12 +3800,15 @@ function dolguAcikligi(c) {
     const pay = Math.min(Math.max(enBuyuk, b.yerelAciklik ?? 0), 5) + 0.01;
     for (const o of izgaralar.get(katman).yakin(dizin.kutu, pay)) {
       if (o.hat === b.hat) continue;
+      // Hat bağının kendi bakır çizimi bağladığı hatlara değebilir; başka bir hat değerse o hat da birleşir.
+      const bag = o.tip === 'cizim' && !o.hat ? bagHatlari(o.kimlik.kilif) : null;
+      if (bag?.has(b.hat)) continue;
       if (o.tip === 'uc' && o.kimlik.tur === 'np_thru_hole' && !ucKatmanlari(c.kart, o.kimlik).includes(katman)) continue;   // KiCad gibi: kaplamasız delik yalnız kendi katmanlarında sınanır
       const bakirli = c.bakirVar(o);
       const bakirsizDelik = o.tip === 'uc' && o.kimlik.tur === 'np_thru_hole' && !bakirli;
       const sekil = bakirli ? o.sekil : bakirsizDelik ? null : o.delikSekil;
       if (sekil) {
-        const kural = denetle ? ogeKurali(o, b) : 0;
+        const dayanak = denetle ? ogeKurali(o, b, katman) : yalin(0), kural = dayanak.mm;
         const d = dizin.aciklik(sekil, Math.max(kural, 0) + 0.01);
         if (d <= DEGME && c.bosHalkaMi(o, (dl) => dizin.aciklik(dl, 0.2))) { c.icHalka.push({ o, hat: b.hat }); continue; }
         if (d <= DEGME || d < kural - EPS - KAYAN) {
@@ -3788,8 +3816,8 @@ function dolguAcikligi(c) {
           ham.bolgeOge.push({ a: o.hat, b: b.hat, d, kural, tip: o.tip, x, y, katman, ad: o.ad });
           if (d <= DEGME) {
             const k = o.hat + '\u0000' + b.hat, e = degen.get(k);
-            if (e) e.adet++; else degen.set(k, { o, b, katman, x, y, adet: 1 });
-          } else dar.push({ o, b, d, kural, katman, x, y });
+            if (e) e.adet++; else degen.set(k, { o, b, katman, x, y, adet: 1, bag });
+          } else dar.push({ o, b, d, kural, dayanak, katman, x, y });
         }
       }
       if (o.delikSekil && ayar.proVar && ayar.delikAciklik > 0 && !ayar.kapali.has('hole_clearance')) {
@@ -3808,7 +3836,7 @@ function dolguAcikligi(c) {
     for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
       const A = l[i], B = l[j];
       if (A.b === B.b || A.b.hat === B.b.hat) continue;
-      const kural = denetle ? Math.max(sinifKurali(A.b.hat, B.b.hat), A.b.yerelAciklik ?? 0, B.b.yerelAciklik ?? 0, taban) : 0;
+      const dayanak = denetle ? c.ozelUygula(bo(A.b), bo(B.b), katman, Math.max(sinifKurali(A.b.hat, B.b.hat), A.b.yerelAciklik ?? 0, B.b.yerelAciklik ?? 0, taban)) : yalin(0), kural = dayanak.mm;
       const ka = A.dizin.kutu, kb = B.dizin.kutu;
       if (ka[0] > kb[2] + kural || ka[2] < kb[0] - kural || ka[1] > kb[3] + kural || ka[3] < kb[1] - kural) continue;
       const [kucuk, buyuk] = A.dizin.pts.length <= B.dizin.pts.length ? [A.dizin, B.dizin] : [B.dizin, A.dizin];
@@ -3822,7 +3850,7 @@ function dolguAcikligi(c) {
       }
       if (!(en < Infinity)) continue;
       const a = [numara.get(A.b), numara.get(B.b)].sort((m, n) => m - n).join('|') + '|' + katman, e = ciftler.get(a);
-      if (!e || en < e.d) ciftler.set(a, { d: en, kural, A, B, katman, x, y });
+      if (!e || en < e.d) ciftler.set(a, { d: en, kural, dayanak, A, B, katman, x, y });
     }
   }
   for (const v of ciftler.values()) {
@@ -3830,11 +3858,11 @@ function dolguAcikligi(c) {
     if (v.d <= DEGME) {
       const k = [v.A.b.hat, v.B.b.hat].sort().join('\u0000') + '\u0000dolgu', e = degen.get(k);
       if (e) e.adet++; else degen.set(k, { dolgu: v.A.b, b: v.B.b, katman: v.katman, x: v.x, y: v.y, adet: 1 });
-    } else if (v.d < v.kural - EPS - KAYAN) dar.push({ dolgu: v.A.b, b: v.B.b, d: v.d, kural: v.kural, katman: v.katman, x: v.x, y: v.y });
+    } else if (v.d < v.kural - EPS - KAYAN) dar.push({ dolgu: v.A.b, b: v.B.b, d: v.d, kural: v.kural, dayanak: v.dayanak, katman: v.katman, x: v.x, y: v.y });
   }
 
   // Dolgusu hiç yenilenmemiş kartta aynı nedenden yüzlerce değme çıkar; tek bulguda toplanır.
-  const degenler = [...degen.values()], etkili = degenler.filter((v) => { const h = v.dolgu ? v.dolgu.hat : v.o.hat; return h && v.b.hat && !bosHatMi(h) && !bosHatMi(v.b.hat); });
+  const degenler = [...degen.values()], etkili = degenler.filter((v) => { const h = v.dolgu ? v.dolgu.hat : v.o.hat; return !v.bag?.size && h && v.b.hat && !bosHatMi(h) && !bosHatMi(v.b.hat); });
   if (etkili.length > ESKI_DOLGU_SINIRI) {
     const v = etkili[0], adlar = [...new Set(etkili.map((e) => hatGorunenAd(e.dolgu ? e.dolgu.hat : e.o.hat)))];
     c.ekle({
@@ -3848,6 +3876,17 @@ function dolguAcikligi(c) {
   }
   for (const v of degenler) {
     if (etkili.length > ESKI_DOLGU_SINIRI && etkili.includes(v)) continue;
+    if (v.bag?.size && v.b.hat && !bosHatMi(v.b.hat)) {
+      const kl = v.o.kimlik.kilif, bagli = [...v.bag].map(hatAdi).join(' ↔ ');
+      c.ekle({
+        kod: 'K41', duzey: DUZEY.HATA, guven: GUVEN.KESIN, kicad: 'clearance',
+        baslik: 'Bakır dolgu, hat bağının bakırına değiyor (kısa devre)',
+        neden: `${kl.ref || 'Hat bağı'} parçası yalnız ${bagli} hatlarını birleştirmek için konmuş; ${hatAdi(v.b.hat)} hattının bakır dolgusu ${KATMAN_YER(v.katman)} bu parçanın bakırına değiyor. Üçüncü hat da birleşir.`,
+        duzeltme: `Bütün bakır bölgeleri yeniden doldurun ${KOMUT.BOLGELERI_DOLDUR}; sürerse hat bağını bu dolgudan uzaklaştırın ya da çevresine dolgu yasağı koyun.`,
+        nerede: yer(v.x, v.y, v.katman), konum: `Kart · ${KATMAN_ADI(v.katman)} · ${kl.ref || 'hat bağı'} ↔ ${hatGorunenAd(v.b.hat)}`,
+      });
+      continue;
+    }
     const hatA = v.dolgu ? v.dolgu.hat : v.o.hat, onemsiz = !hatA || !v.b.hat || bosHatMi(hatA) || bosHatMi(v.b.hat);
     const kim = v.dolgu ? `${hatAdi(hatA)} hattının dolgusu` : ogeAdi(v.o);
     c.ekle({
@@ -3859,14 +3898,17 @@ function dolguAcikligi(c) {
       nerede: yer(v.x, v.y, v.katman), konum: `Kart · ${KATMAN_ADI(v.katman)} · ${hatGorunenAd(hatA)} ↔ ${hatGorunenAd(v.b.hat)}`,
     });
   }
+  // Dolgunun eski olduğuna dair belirti: başka hatta değen dolgu ya da kuralın yarısından dar boşluk
+  const eskiBelirtisi = etkili.length > 0 || dar.some((e) => e.d < e.kural / 2);
   if (dar.length) {
-    const v = dar.reduce((a, b) => (b.d - b.kural < a.d - a.kural ? b : a));
+    // Örnek olarak önce sınırı kesin bilinenler seçilir
+    const kesinler = dar.filter((e) => c.kuralGuveni(e.dayanak) === GUVEN.KESIN), v = (kesinler.length ? kesinler : dar).reduce((a, b) => (b.d - b.kural < a.d - a.kural ? b : a));
     const kim = v.dolgu ? `${hatAdi(v.dolgu.hat)} hattının dolgusu` : ogeAdi(v.o);
     c.ekle({
-      kod: 'K42', duzey: DUZEY.UYARI, guven: GUVEN.KESIN, kicad: 'clearance',
+      kod: 'K42', duzey: DUZEY.UYARI, guven: dar.some((e) => c.kuralGuveni(e.dayanak) === GUVEN.KESIN) ? GUVEN.KESIN : GUVEN.MUHTEMEL, kicad: 'clearance',
       baslik: 'Bakır dolgu ile başka bir hat arasındaki açıklık kuralın altında',
-      neden: `${dar.length} yerde dolgunun başka bir hatta uzaklığı kuraldan az. En kötüsü: ${hatAdi(v.b.hat)} dolgusu ile ${kim} arasında ${KATMAN_YER(v.katman)} ${mmY(Math.max(v.d, 0))} mm var; kural en az ${mmY(v.kural)} mm.`,
-      duzeltme: `Bütün bakır bölgeleri yeniden doldurun ${KOMUT.BOLGELERI_DOLDUR}. Sorun sürerse bölgenin açıklık ayarını denetleyin.`,
+      neden: `${dar.length} yerde dolgunun başka bir hatta uzaklığı kuraldan az. En kötüsü: ${hatAdi(v.b.hat)} dolgusu ile ${kim} arasında ${KATMAN_YER(v.katman)} ${mmY(Math.max(v.d, 0))} mm var; kural en az ${mmY(v.kural)} mm.${c.kuralNotu(v.dayanak)}`,
+      duzeltme: eskiBelirtisi ? `Bütün bakır bölgeleri yeniden doldurun ${KOMUT.BOLGELERI_DOLDUR}. Sorun sürerse bölgenin açıklık ayarını denetleyin.` : 'Bölgenin açıklık ayarını, hat sınıfını ve varsa özel kuralı denetleyin; hangisi doğruysa öbürünü ona uydurun.',
       nerede: yer(v.x, v.y, v.katman), konum: `Kart · ${KATMAN_ADI(v.katman)} · ${hatGorunenAd(v.b.hat)} dolgusu`, isaretler: isaretle(dar),
     });
   }
@@ -3918,6 +3960,17 @@ function cizimBirlestirmesi(c) {
     if (kilif) {
       const kp = c.kopruler.find((q) => q.kilif === kilif);
       if (kp) { for (const h of l) kp.kapali.add(h); continue; }
+      const bag = bagHatlari(kilif), yabanci = bag?.size ? l.filter((h) => !bag.has(h)) : [];
+      if (yabanci.length) {
+        c.ekle({
+          kod: 'K44', duzey: DUZEY.HATA, guven: GUVEN.KESIN, kicad: 'shorting_items',
+          baslik: 'Hat bağının bakırına başka bir hat değiyor (kısa devre)',
+          neden: `${kilif.ref || 'Hat bağı'} parçası yalnız ${[...bag].map(hatAdi).join(' ↔ ')} hatlarını birleştirmek için konmuş; ${yabanci.slice(0, 3).map(hatAdi).join(', ')} hattının bakırı da ${c.KATMAN_YER(cizim.katman)} ona değiyor.`,
+          duzeltme: 'Bu hattın izini ya da ucunu hat bağından uzaklaştırın.',
+          nerede: c.yer(x, y, cizim.katman), konum: `Kart · ${kilif.ref || 'hat bağı'}`, parca: kilif.ref || null,
+        });
+        continue;
+      }
       // Köprü ve hat bağı parçaları hatları bilerek birleştirir; öbür kılıflarda (baskı bobini, anten …) topluca bir öneri yazılır.
       if (!kilif.hatBagiObekleri.length && !/jumper|net_?tie|bridge|kopru/i.test(kilif.ad) && !/^(JP|SJ|NT|J?MP)\d/i.test(kilif.ref)) kilifta.set(kilif, { hatlar: l, x, y, katman: cizim.katman });
       continue;
@@ -4188,7 +4241,343 @@ function yasakBolgeler(c) {
   });
 }
 
+// ================================================================ lehim maskesi açıklığı iki farklı hattın bakırını açıyor
+const MASKE_SERIDI = 0.1;   // mm: JLCPCB'nin iki açıklık arasında bırakabildiği en dar maske şeridi (1 oz, renkli maske)
+function maskeKoprusu(c) {
+  const { kart } = c;
+  c.ham.maskeKoprusu = [];
+  const pay = (u) => u.maskePayi ?? u.kilif.maskePayi ?? kart.maskePayi ?? 0;
+  const acik = (u, yuz) => u.katmanlar.some((k) => k === yuz + '.Mask' || k === '*.Mask' || k === 'F&B.Mask');
+  const kopru = [], serit = new Map();
+  const gorulen = new Set();
+  for (const o of c.ogeler) {
+    if (o.tip !== 'uc' || !o.sekil || !o.hat || (o.katman !== 'F.Cu' && o.katman !== 'B.Cu')) continue;
+    const u = o.kimlik, yuz = o.katman[0];
+    if (!acik(u, yuz) || u.kilif.nitelikler.includes('allow_soldermask_bridges')) continue;
+    const m = pay(u);
+    for (const p of c.izgaralar.get(o.katman).yakin(o.kutu, Math.max(m, 0) * 2 + MASKE_SERIDI)) {
+      if (p === o || p.kimlik === u || !p.sekil || !p.hat || p.hat === o.hat) continue;
+      const ayniKilif = p.tip === 'uc' && p.kimlik.kilif === u.kilif;
+      if (ayniKilif && (kart.maskeKopruIzni || (u.numara && u.numara === p.kimlik.numara) || u.kilif.hatBagiObekleri.some((ob) => ob.includes(u.numara) && ob.includes(p.kimlik.numara)))) continue;
+      if (bagHatlari(u.kilif)?.has(p.hat)) continue;
+      const d = sekilAciklik(o.sekil, p.sekil);
+      if (d <= c.sabit.DEGME) continue;                       // zaten kısa devre
+      // İki uçta da maske açıklığı varsa, açıklıklar birleşince (ya da aralarındaki şerit kartın en küçük değerinden inceyse) iki bakır birlikte açılır.
+      const m2 = p.tip === 'uc' && acik(p.kimlik, yuz) ? pay(p.kimlik) : null, s = m2 === null ? null : d - m - m2;
+      if (d < m - c.sabit.EPS || (s !== null && s < (kart.maskeEnAz || 0) - c.sabit.EPS) || (s !== null && m + m2 > 0 && s <= c.sabit.EPS)) {
+        const a = [o.id, p.id].sort().join('|');
+        if (!gorulen.has(a)) { gorulen.add(a); kopru.push({ o, p, d, m, s, x: o.x, y: o.y, katman: o.katman }); }
+      } else if (s !== null && o.id < p.id) {
+        if (s < MASKE_SERIDI - 0.0005) { const e = serit.get(u.kilif); if (!e || s < e.s) serit.set(u.kilif, { s, x: o.x, y: o.y, katman: o.katman, ad: `${o.ad} ↔ ${p.ad}` }); }
+      }
+    }
+  }
+  c.ham.maskeKoprusu = kopru.map((v) => ({ a: v.o.hat, b: v.p.hat, d: v.d, m: v.m, s: v.s }));
+  if (kopru.length) {
+    const v = kopru.reduce((a, b) => (b.d - b.m < a.d - a.m ? b : a));
+    c.ekle({
+      kod: 'K56', duzey: DUZEY.UYARI, guven: GUVEN.KESIN, kicad: 'solder_mask_bridge',
+      baslik: 'Lehim maskesi açıklığı komşu hattın bakırını da açıyor',
+      neden: `${kopru.length} yerde maske açıklığı başka bir hattın bakırına taşıyor. En kötüsü: ${ogeAdi(v.o)} ile ${ogeAdi(v.p)} arasında ${c.KATMAN_YER(v.katman)} ${c.mmY(v.d)} mm var, maske açıklığı ise uçtan ${c.mmY(v.m)} mm taşıyor${v.s !== null && v.d >= v.m ? '; iki açıklık birleşiyor' : ''}. Lehimlemede iki hat arasında köprü oluşabilir.`,
+      duzeltme: 'Maske payını küçültün (Kart Ayarları ya da uç özellikleri) ya da komşu izi uçtan uzaklaştırın.',
+      nerede: c.yer(v.x, v.y, v.katman), konum: `Kart · ${c.KATMAN_ADI(v.katman)} · ${v.o.ad}`, isaretler: isaretle(kopru),
+    });
+  }
+  if (serit.size) {
+    const l = [...serit].sort((a, b) => a[1].s - b[1].s), v = l[0][1];
+    c.ekle({
+      kod: 'K57', duzey: DUZEY.ONERI, guven: GUVEN.KESIN, kicad: null,
+      baslik: 'Uçlar arasındaki lehim maskesi şeridi çok ince',
+      neden: `${l.slice(0, 8).map(([k, e]) => `${k.ref || k.ad.split(':').pop()} (${c.mmY(Math.max(e.s, 0))} mm)`).join(', ')}${l.length > 8 ? ` ve ${l.length - 8} parça daha` : ''}: komşu iki ucun maske açıklıkları arasında kalan şerit ${c.mmY(MASKE_SERIDI)} mm'den ince. Üretici bu şeridi yapamaz, iki uç arasında maske kalmaz; lehim köprüsü olasılığı artar.`,
+      duzeltme: 'Maske payını küçültün. Sık aralıklı parçalarda şerit hiç kalmıyorsa montajcınıza sorun; çoğu üretici bunu tek açıklık olarak yapar.',
+      nerede: c.yer(v.x, v.y, v.katman), konum: `Kart · ${c.KATMAN_ADI(v.katman)} · ${v.ad}`, isaretler: isaretle(l.map(([, e]) => e)),
+      kaynak: 'JLCPCB üretim sınırları: 1 oz bakırda iki uç arasında en az 0,10 mm maske şeridi (siyah ve beyaz maskede 0,13 mm). https://jlcpcb.com/capabilities/pcb-capabilities',
+    });
+  }
+}
+
 return { lehimKoprusuMu, kartEkKurallari };
+})();
+
+// ===== src/kural_dosyasi.mjs
+__m["src/kural_dosyasi.mjs"] = (function () {
+// KiCad'in özel kural dosyası (.kicad_dru): açıklık kurallarını okur ve iki bakır öğe için geçerli olanı bulur.
+// Anlam KiCad'in kaynağından alınmıştır (drc_engine.cpp, drc_rule_condition.cpp, pcbexpr_functions.cpp, grammar.lemon):
+//  - kurallar yazıldığı sırayla denenir; uyan SON kural geçerlidir,
+//  - koşul A,B ve B,A sırasıyla iki kez denenir; koşulsuz kural her çifte uyar,
+//  - geçerli kural hat sınıfından küçük olabilir ve kartın alt sınırına yükseltilmez,
+//  - koşul dilinde || işlemi && işleminden ÖNCE birleşir (bilinen dillerin tersi).
+// Değerlendirilemeyen koşul üç durumludur: doğru (true), yanlış (false), bilinmiyor (null).
+const { sexprCoz, cocuk, cocuklar } = __m["src/sexpr.mjs"];
+const { CokgenDizini, kapaliCokgenler, noktaCokgende, sekilKutusu } = __m["src/geometri.mjs"];
+
+const BIRIM = { mm: 1, mil: 0.0254, mils: 0.0254, in: 25.4, '"': 25.4, um: 0.001, 'µm': 0.001, cm: 10 };
+const ALAN_PAYI = 0.0005;   // mm: KiCad alan sınırını denetim payı kadar içeri çeker; yalnız sınıra değen bakır içeride sayılmaz
+const AVLU_ZINCIR = 0.02;   // mm: montaj alanı çizgilerinin birleşme payı
+
+/** "0.2mm", "8 mil" → mm; anlaşılamayan ya da birimsiz değer null. */
+function olcuCoz(s) {
+  const m = /^\s*([-+]?\d*\.?\d+(?:e[-+]?\d+)?)\s*([a-zµ"]+)\s*$/i.exec(s ?? '');
+  const k = m && BIRIM[m[2].toLowerCase()];
+  return k ? Number(m[1]) * k : null;
+}
+
+/** * ve ? jokerli karşılaştırma (metnin tamamı). */
+const jokerler = new Map();
+function jokerUyar(desen, ad, harfDuyarli) {
+  const a = (harfDuyarli ? '1' : '0') + desen;
+  let r = jokerler.get(a);
+  if (!r) jokerler.set(a, r = new RegExp('^' + desen.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^]*').replace(/\?/g, '[^]') + '$', harfDuyarli ? 'u' : 'iu'));
+  return r.test(ad);
+}
+
+// ---------------------------------------------------------------- koşul dilinin çözümü
+function parcala(m) {
+  const l = [], d = /\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|(\d+\.?\d*|\.\d+)\s*([a-zA-Zµ]+)?|([A-Za-z_][\w]*)|(&&|\|\||==|!=|<=|>=|[()!.,<>]))/gy;
+  while (d.lastIndex < m.length) {
+    if (/^\s*$/.test(m.slice(d.lastIndex))) break;
+    const e = d.exec(m);
+    if (!e) throw new Error('koşul anlaşılamadı');
+    if (e[1] !== undefined || e[2] !== undefined) l.push({ t: 'metin', v: (e[1] ?? e[2]).replace(/\\(.)/g, '$1') });
+    else if (e[3] !== undefined) l.push({ t: 'sayi', v: Number(e[3]), birim: e[4] ?? '' });
+    else if (e[5] !== undefined) l.push({ t: 'ad', v: e[5] });
+    else l.push({ t: e[6] });
+  }
+  return l;
+}
+
+/** Koşul metnini ağaca çevirir; anlaşılamazsa hata verir. */
+function kosulCoz(metin) {
+  const p = parcala(metin);
+  let i = 0;
+  const bak = (t) => p[i]?.t === t, al = (t) => { if (!bak(t)) throw new Error('koşul anlaşılamadı'); return p[i++]; };
+  const ve = () => { let a = veya(); while (bak('&&')) { i++; a = { t: 've', a, b: veya() }; } return a; };
+  const veya = () => { let a = kars(); while (bak('||')) { i++; a = { t: 'veya', a, b: kars() }; } return a; };
+  const kars = () => {
+    const a = tekli();
+    if (['==', '!=', '<', '>', '<=', '>='].includes(p[i]?.t)) { const o = p[i++].t; return { t: 'kars', o, a, b: tekli() }; }
+    return a;
+  };
+  const tekli = () => (bak('!') ? (i++, { t: 'degil', a: tekli() }) : birincil());
+  const birincil = () => {
+    if (bak('(')) { i++; const a = ve(); al(')'); return a; }
+    if (bak('metin') || bak('sayi')) return p[i++];
+    const nesne = al('ad').v;
+    if (nesne.toLowerCase() === 'null' && !bak('.')) return { t: 'yok' };
+    al('.');
+    const ad = al('ad').v;
+    if (!bak('(')) return { t: 'alan', nesne, ad };
+    i++;
+    const arg = [];
+    while (!bak(')')) { arg.push(al('metin').v); if (bak(',')) i++; else break; }
+    al(')');
+    return { t: 'islev', nesne, ad, arg };
+  };
+  const a = ve();
+  if (i !== p.length) throw new Error('koşul anlaşılamadı');
+  return a;
+}
+
+/**
+ * Kural dosyasını okur.
+ * @returns {{kurallar: {ad: string, tur: string, enAz: number|null, kosul: object|null, bozuk: boolean, katman: string|null, sustur: boolean}[], hata: string|null}}
+ */
+function kuralDosyasiOku(metin) {
+  // Satır başındaki # açıklamadır (KiCad: aynı satırda başka sözcükten sonra gelemez).
+  const temiz = metin.replace(/^\uFEFF/, '').replace(/^[ \t]*#.*$/gm, '');
+  let kok;
+  try { kok = temiz.trim() ? sexprCoz('(dosya ' + temiz + '\n)') : ['dosya']; } catch (e) { return { kurallar: [], hata: e.message }; }
+  const kurallar = [];
+  for (const r of cocuklar(kok, 'rule')) {
+    const k = cocuk(r, 'condition'), kosulMetni = (k?.filter((x, i) => i && typeof x === 'string').join(' ') ?? '').trim();
+    let kosul = null, bozuk = false;
+    if (kosulMetni) try { kosul = kosulCoz(kosulMetni); } catch { bozuk = true; }
+    for (const c of cocuklar(r, 'constraint')) {
+      const enAz = cocuk(c, 'min');
+      kurallar.push({
+        ad: String(r[1] ?? ''), tur: String(c[1] ?? ''), enAz: enAz ? olcuCoz(enAz.slice(1).join(' ')) : null,
+        kosul, bozuk, katman: cocuk(r, 'layer')?.[1] ?? null, sustur: cocuk(r, 'severity')?.[1] === 'ignore',
+      });
+    }
+  }
+  return { kurallar, hata: null };
+}
+
+// ---------------------------------------------------------------- değerlendirme
+const TUR = { iz: 'Track', gecis: 'Via', uc: 'Pad', bolge: 'Zone', cizim: 'Graphic' };
+const TANIMSIZ = Symbol('tanımsız');   // KiCad'de tanımsız değer hiçbir şeye eşit değildir, hiçbir şeyden farklı da değildir
+const degilUc = (v) => (v === null ? null : !v);
+
+/**
+ * Kurallı açıklığı bulan nesne. Öğe: { tip, hat, katman, sekil, kimlik } ya da bölge için { tip: 'bolge', hat, kimlik: bölge }.
+ * @param {ReturnType<typeof kuralDosyasiOku>} dosya
+ * @param {{kart: object, sinifAdlari: (hat: string) => string[]}} baglam
+ */
+function kuralDegerlendirici(dosya, { kart, sinifAdlari }) {
+  const aciklik = dosya.kurallar.filter((k) => k.tur === 'clearance');
+  const avlular = new Map(), onbellek = new Map(), hatlar = new Set();
+  for (const k of kart.kiliflar) for (const u of k.uclar) if (u.hat) hatlar.add(u.hat);
+  for (const t of kart.izler) if (t.hat) hatlar.add(t.hat);
+
+  const avluAl = (k) => {
+    let a = avlular.get(k);
+    if (!a) {
+      a = {};
+      for (const yuz of ['F.CrtYd', 'B.CrtYd']) { const { cokgenler, acik } = kapaliCokgenler(k.avlu[yuz], AVLU_ZINCIR); a[yuz] = { dizinler: cokgenler.map((p) => new CokgenDizini(p)), acik: acik.length > 0 }; }
+      avlular.set(k, a);
+    }
+    return a;
+  };
+  /** Öğenin kapladığı şekil: bölgede (KiCad gibi) dolgu değil sınır çizgisi. */
+  const sekli = (o) => (o.tip === 'bolge' ? (o.kimlik.sinir.length > 2 ? { pts: o.kimlik.sinir, r: 0 } : null) : o.sekil ?? o.delikSekil);
+  /** Şekil çokgene giriyor mu? pay: şeklin bu kadar içeri girmesi gerekir. */
+  const degiyor = (dizin, s, pay = 0) => dizin.aciklik(s, 0.001) <= -pay || (s.pts?.length > 2 && noktaCokgende(dizin.pts[0][0], dizin.pts[0][1], s.pts));
+  /** Aynı öğe aynı soruyla yüzlerce kez karşılaştırılır; yanıtı saklanır. */
+  const sakla = (o, soru, hesap) => {
+    const a = o.tip === 'bolge' ? o.kimlik : o;
+    let m = onbellek.get(a);
+    if (!m) onbellek.set(a, m = new Map());
+    if (!m.has(soru)) m.set(soru, hesap());
+    return m.get(soru);
+  };
+  const secim = (k, s) => jokerUyar(s, k.ref, true) || (s.includes(':') && jokerUyar(s, k.ad, true));
+  const kilifi = (o) => (o.tip === 'uc' ? o.kimlik.kilif : o.kimlik.kilif ?? null);
+
+  /** yuzler: 'on' ve 'arka' parçanın KENDİ yüzüne göredir; alt yüze konmuş parçada ikisi yer değiştirir. */
+  function avluKesisir(o, s, yuzler) {
+    if (/^\$\{class:/i.test(s)) return null;      // parça sınıfı okunmuyor
+    if (s === 'A' || s === 'B') return false;      // bakır öğe kılıf değildir
+    const sekil = sekli(o);
+    if (!sekil) return null;
+    const kutu = sekilKutusu(sekil);
+    let sonuc = false;
+    for (const k of kart.kiliflar) {
+      if (!secim(k, s)) continue;
+      const a = avluAl(k);
+      for (const yon of yuzler) {
+        const y = (yon === 'on') === (k.katman !== 'B.Cu') ? 'F.CrtYd' : 'B.CrtYd';
+        if (a[y].dizinler.some((d) => !(kutu[0] > d.kutu[2] || kutu[2] < d.kutu[0] || kutu[1] > d.kutu[3] || kutu[3] < d.kutu[1]) && degiyor(d, sekil))) return true;
+        if (a[y].acik) sonuc = null;               // sınırı kapanmayan alanın içi bilinmez
+      }
+    }
+    return sonuc;
+  }
+  const bolgeDizini = new Map();
+  function alanKesisir(o, s, katman) {
+    if (s === 'A' || s === 'B' || /^[0-9a-f]{8}-/i.test(s)) return null;
+    for (const z of kart.bolgeler) {
+      if (!z.ad || z === o.kimlik || z.sinir.length < 3 || !jokerUyar(s, z.ad, true)) continue;
+      const kats = bolgeKatmanlari(z);
+      if (o.tip === 'bolge' ? !o.kimlik.katmanlar.some((k) => k === katman) || !kats.has(katman) : !kats.has(katman)) continue;
+      let d = bolgeDizini.get(z);
+      if (!d) bolgeDizini.set(z, d = new CokgenDizini(z.sinir));
+      const sekil = sekli(o);
+      if (sekil && degiyor(d, sekil, sekil.r > ALAN_PAYI ? ALAN_PAYI : 0)) return true;
+    }
+    return false;
+  }
+  function bolgeKatmanlari(z) {
+    const s = new Set();
+    for (const k of z.katmanlar) {
+      if (k === '*.Cu' || k === 'F&B.Cu') for (const b of kart.bakirKatmanlar) { if (k === '*.Cu' || b === 'F.Cu' || b === 'B.Cu') s.add(b); } else s.add(k);
+    }
+    return s;
+  }
+  function ciftHatta(hat, s) {
+    const m = /^(.*)([+\-PN])([\d_]*)$/.exec(hat);
+    if (!m) return false;
+    const es = m[1] + { '+': '-', '-': '+', P: 'N', N: 'P' }[m[2]] + m[3];
+    return hatlar.has(es) && (jokerUyar(s, m[1], true) || (m[1].endsWith('_') && jokerUyar(s, m[1].slice(0, -1), true)));
+  }
+
+  const islev = (ad, o, arg, katman) => {
+    const s = arg[0] ?? '';
+    switch (ad.toLowerCase()) {
+      case 'intersectscourtyard': case 'insidecourtyard': return s ? sakla(o, 'avlu' + s, () => avluKesisir(o, s, ['on', 'arka'])) : false;
+      case 'intersectsfrontcourtyard': case 'insidefrontcourtyard': return s ? sakla(o, 'on' + s, () => avluKesisir(o, s, ['on'])) : false;
+      case 'intersectsbackcourtyard': case 'insidebackcourtyard': return s ? sakla(o, 'arka' + s, () => avluKesisir(o, s, ['arka'])) : false;
+      case 'intersectsarea': return s ? sakla(o, 'alan' + katman + s, () => alanKesisir(o, s, katman)) : false;
+      // Eski adıyla yasak bölge sınaması: bölgenin kendisi için dolguya bakar, o durum değerlendirilmez.
+      case 'insidearea': case 'intersectskeepout': return s ? (o.tip === 'bolge' ? null : sakla(o, 'alan' + katman + s, () => alanKesisir(o, s, katman))) : false;
+      case 'hasnetclass': return o.tip === 'cizim' && !o.hat ? false : sinifAdlari(o.hat).some((a) => jokerUyar(s, a, true));
+      case 'indiffpair': return !!o.hat && ciftHatta(o.hat, s);
+      case 'memberoffootprint': { const k = kilifi(o); if (/^\$\{class:/i.test(s)) return null; return k ? secim(k, s) : false; }
+      case 'isplated': return o.tip === 'gecis' || (o.tip === 'uc' && o.kimlik.tur === 'thru_hole');
+      default: return null;
+    }
+  };
+  /** Alanın değeri: metin, TANIMSIZ ya da null (bilinmiyor). NetClass için { sinif: [...] }. */
+  const alan = (d, A, B, katman) => {
+    const o = d.nesne === 'A' || d.nesne === 'AB' ? A : d.nesne === 'B' ? B : null;
+    if (!o) return null;
+    switch (d.ad.toLowerCase()) {
+      case 'netclass': return o.tip === 'cizim' && !o.hat ? TANIMSIZ : { sinif: sinifAdlari(o.hat) };
+      case 'netname': return o.tip === 'cizim' && !o.hat ? TANIMSIZ : o.hat;
+      case 'name': return o.tip === 'bolge' ? o.kimlik.ad : TANIMSIZ;
+      case 'type': return o.tip === 'bolge' && o.kimlik.damla ? 'Track' : TUR[o.tip] ?? null;
+      case 'layer': return o.tip === 'iz' || o.tip === 'cizim' ? o.katman : o.tip === 'bolge' && o.kimlik.katmanlar.length === 1 && !/[*&]/.test(o.kimlik.katmanlar[0]) ? o.kimlik.katmanlar[0] : null;
+      default: return null;
+    }
+  };
+  const esit = (x, y, joker) => {
+    if (x?.sinif && y?.sinif) return x.sinif.join('\0') === y.sinif.join('\0');
+    if (y?.sinif) [x, y] = [y, x];
+    if (x?.sinif) return [...x.sinif, x.sinif.join(',')].some((a) => (joker ? jokerUyar(y, a, false) : a.toLowerCase() === y.toLowerCase()));
+    return joker ? jokerUyar(y, x, false) : x.toLowerCase() === y.toLowerCase();
+  };
+  const deger = (d, A, B, katman) => (d.t === 'metin' ? d.v : d.t === 'alan' ? alan(d, A, B, katman) : null);
+  function hesapla(d, A, B, katman) {
+    switch (d.t) {
+      case 've': { const a = hesapla(d.a, A, B, katman); if (a === false) return false; const b = hesapla(d.b, A, B, katman); return b === false ? false : a === null || b === null ? null : true; }
+      case 'veya': { const a = hesapla(d.a, A, B, katman); if (a === true) return true; const b = hesapla(d.b, A, B, katman); return b === true ? true : a === null || b === null ? null : false; }
+      case 'degil': return degilUc(hesapla(d.a, A, B, katman));
+      case 'islev': { const o = d.nesne === 'A' || d.nesne === 'AB' ? A : d.nesne === 'B' ? B : null; return o ? islev(d.ad, o, d.arg, katman) : null; }
+      case 'kars': {
+        if (d.o !== '==' && d.o !== '!=') return null;
+        const x = deger(d.a, A, B, katman), y = deger(d.b, A, B, katman);
+        if (x === null || y === null) return null;
+        if (x === TANIMSIZ || y === TANIMSIZ) return false;
+        // Joker yalnız tırnaklı metinde geçer
+        const e = d.a.t === 'metin' && d.b.t !== 'metin' ? esit(y, x, /[*?]/.test(x)) : esit(x, y, d.b.t === 'metin' && /[*?]/.test(d.b.v));
+        return d.o === '==' ? e : !e;
+      }
+      default: return null;
+    }
+  }
+  const katmanUyar = (k, katman) => {
+    if (k === null) return true;
+    if (k === 'outer') return katman === 'F.Cu' || katman === 'B.Cu';
+    if (k === 'inner') return /^In\d/.test(katman);
+    return jokerUyar(k, katman, true);
+  };
+
+  return {
+    adet: aciklik.length,
+    enBuyuk: aciklik.reduce((m, k) => Math.max(m, k.enAz ?? 0), 0),
+    /**
+     * İki öğe için geçerli kural.
+     * @returns {{enAz: number|null, ad: string, sustur: boolean, belirsiz: string[]}|null} hiçbir kural ilgili değilse null; belirsiz: uyup uymadığı anlaşılamayan, sonucu değiştirebilecek kurallar
+     */
+    bul(A, B, katman) {
+      const belirsiz = [];
+      for (let i = aciklik.length - 1; i >= 0; i--) {
+        const k = aciklik[i];
+        if (!katmanUyar(k.katman, katman)) continue;
+        let u = true;
+        if (k.bozuk || k.enAz === null) u = null;
+        else if (k.kosul) {
+          u = hesapla(k.kosul, A, B, katman);
+          if (u !== true) { const v = hesapla(k.kosul, B, A, katman); u = v === true ? true : u === null || v === null ? null : false; }
+        }
+        if (u === true) return { enAz: k.enAz, ad: k.ad, sustur: k.sustur, belirsiz };
+        if (u === null && !belirsiz.includes(k.ad)) belirsiz.push(k.ad);
+      }
+      return belirsiz.length ? { enAz: null, ad: '', sustur: false, belirsiz } : null;
+    },
+  };
+}
+
+return { olcuCoz, kosulCoz, kuralDosyasiOku, kuralDegerlendirici };
 })();
 
 // ===== src/kurallar_kart.mjs
@@ -4201,6 +4590,7 @@ const { bulgu, DUZEY, GUVEN, KOMUT, hatGorunenAd } = __m["src/bulgu.mjs"];
 const { bolgeKatmanlari, dondur, gecisCapi, gecisKatmanlari, ucKatmanBicimi, ucKatmanlari } = __m["src/kart_oku.mjs"];
 const { sekilAciklik, sekilKutusu, sekilMerkezi, CokgenDizini, Izgara } = __m["src/geometri.mjs"];
 const { kartEkKurallari, lehimKoprusuMu } = __m["src/kurallar_kart_ek.mjs"];
+const { kuralDegerlendirici, kuralDosyasiOku } = __m["src/kural_dosyasi.mjs"];
 
 const TOL = 0.001;    // mm: aynı hattın bakırı bu kadar yakınsa "değiyor" (bağlı) sayılır
 const EPS = 0.0005;   // mm: KiCad'in denetim payı (kuraldan bu kadar küçük sapma ihlal sayılmaz)
@@ -4246,7 +4636,9 @@ function desenUyar(desen, ad) {
   return false;
 }
 
-/** Hattın etkin sınıfı: { aciklik, ciftAralik } (mm; bilinmiyorsa null). Onbellek: Map. */
+/** Bir sınıfın değerleri; hepsi dolu değilse KiCad etkin sınıfa varsayılan sınıfı da katar. */
+const SINIF_ALANLARI = ['clearance', 'track_width', 'via_diameter', 'via_drill', 'microvia_diameter', 'microvia_drill', 'diff_pair_width', 'diff_pair_gap', 'wire_width', 'bus_width'];
+/** Hattın etkin sınıfı: { aciklik, ciftAralik (mm; bilinmiyorsa null), adlar (etkin sınıfı oluşturan sınıflar) }. Onbellek: Map. */
 function hatSinifi(ayar, hat, onbellek) {
   if (onbellek.has(hat)) return onbellek.get(hat);
   const adlar = new Set();
@@ -4257,9 +4649,11 @@ function hatSinifi(ayar, hat, onbellek) {
   const siniflar = [...adlar].map((a) => ayar.siniflar.find((s) => s.name === a)).filter(Boolean)
     .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || String(a.name).localeCompare(String(b.name)));
   const vs = ayar.siniflar.find((s) => s.name === 'Default');
+  const sinifAdlari = siniflar.map((s) => String(s.name));
+  if (!sinifAdlari.includes('Default') && (!siniflar.length || SINIF_ALANLARI.some((a) => !siniflar.some((s) => typeof s[a] === 'number')))) sinifAdlari.push('Default');
   if (vs && !siniflar.includes(vs)) siniflar.push(vs);
   const ilk = (alan) => { for (const s of siniflar) if (typeof s[alan] === 'number') return s[alan]; return null; };
-  const v = { aciklik: ilk('clearance'), ciftAralik: ilk('diff_pair_gap') };
+  const v = { aciklik: ilk('clearance'), ciftAralik: ilk('diff_pair_gap'), adlar: sinifAdlari };
   onbellek.set(hat, v);
   return v;
 }
@@ -4385,7 +4779,7 @@ function hatlariYay(ogeler, izgaralar, kimlikSayisi) {
  * @param {object|null} pro proje dosyası (JSON)
  * @param {{dolguVarsay?: boolean, cevrilmis?: boolean}} [secenek] cevrilmis: kart başka programdan çevrildi (kapalı lehim köprüsü bilgisi dosyada yazmaz, çizimden anlaşılır); dolguVarsay: kaynak program dolguyu dosyaya yazmıyor; alan sınırının içindeki aynı hatlı uçlar bağlı varsayılır
  */
-function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {}) {
+function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false, dru = null } = {}) {
   const PAY = cevrilmis ? MIL_PAYI : KAYAN;   // ölçü kuralın bu kadar altındaysa ihlal sayılmaz
   const bulgular = [];
   const ayar = kartAyarlari(pro);
@@ -4651,8 +5045,29 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
   // ------------------------------------------------------------ 2. geçiş: farklı hatlar — kısa devre, açıklık, delik–bakır
   const sinifOnbellek = new Map();
   const yerelAciklik = (o) => (o.tip === 'uc' ? (o.kimlik.yerelAciklik || o.kimlik.kilif.yerelAciklik || 0) : 0);
-  /** İki bakır öğe arasındaki açıklık kuralı (KiCad'in sırasıyla): yerel değer > hat sınıfı; kartın alt sınırı taban. */
+  // Özel kural dosyası (.kicad_dru): açıklık kuralları hat sınıfının önündedir, uç ya da kılıfın kendi değerinin arkasındadır.
+  const druOku = dru ? kuralDosyasiOku(dru) : null;
+  const ozelKural = druOku && druOku.kurallar.some((k) => k.tur === 'clearance') ? kuralDegerlendirici(druOku, { kart, sinifAdlari: (h) => hatSinifi(ayar, h, sinifOnbellek).adlar }) : null;
+  const belirsizKurallar = new Set();
+  /**
+   * Çift için özel kuralı uygular. temel: özel kural olmasaydı geçerli olacak değer (mm).
+   * @returns {{mm: number, ad: string, belirsiz: string[]}} ad: geçerli olan özel kuralın adı ('' ise hat sınıfı / kart ayarı)
+   */
+  const ozelUygula = (o, p, katman, temel) => {
+    if (!ozelKural) return { mm: temel, ad: '', belirsiz: [] };
+    const k = ozelKural.bul(o, p, katman);
+    if (!k) return { mm: temel, ad: '', belirsiz: [] };
+    for (const a of k.belirsiz) belirsizKurallar.add(a);
+    return { mm: k.sustur ? 0 : k.enAz ?? temel, ad: k.ad, belirsiz: k.belirsiz };
+  };
+  /** Açıklık kuralı ve dayanağı: { mm, ad, belirsiz }; kural bilinmiyorsa null. */
   const aciklikKurali = (o, p) => {
+    const temel = temelAciklik(o, p);
+    if (temel === null) return null;
+    return yerelAciklik(o) || yerelAciklik(p) ? { mm: temel, ad: '', belirsiz: [] } : ozelUygula(o, p, o.katman, temel);
+  };
+  /** Özel kural dışındaki açıklık değeri (KiCad'in sırasıyla): yerel değer > hat sınıfı; kartın alt sınırı taban. */
+  const temelAciklik = (o, p) => {
     if (!ayar.proVar) return null;
     const ya = yerelAciklik(o), yb = yerelAciklik(p);
     let v;
@@ -4735,16 +5150,18 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
   let enBuyukKural = Math.max(ayar.enKucukAciklik ?? 0, ayar.delikAciklik ?? 0);
   for (const s of ayar.siniflar) if (typeof s.clearance === 'number' && s.clearance > enBuyukKural) enBuyukKural = s.clearance;
   for (const k of kart.kiliflar) { if (k.yerelAciklik > enBuyukKural) enBuyukKural = k.yerelAciklik; for (const u of k.uclar) if (u.yerelAciklik > enBuyukKural) enBuyukKural = u.yerelAciklik; }
+  if (ozelKural && ozelKural.enBuyuk > enBuyukKural) enBuyukKural = ozelKural.enBuyuk;
   const pay = Math.max(Math.min(enBuyukKural, 5), 0.2) + 0.01;   // en az 0,2 mm: kural yoksa da kartın en dar açıklığı ölçülebilsin
 
   const ihlaller = new Map();     // "hatA\0hatB\0tür" -> en kötü örnek + sayım
-  const ihlalEkle = (tur, o, p, d, kural) => {
+  const ihlalEkle = (tur, o, p, d, kural, dayanak = null) => {
     const k = [o.hat, p.hat].sort().join('\u0000') + '\u0000' + tur;
     const [ax, ay] = sekilMerkezi(o.sekil ?? o.delikSekil), [bx, by] = sekilMerkezi(p.sekil ?? p.delikSekil);
     const onceki = ihlaller.get(k);
-    if (!onceki) ihlaller.set(k, { tur, a: o, b: p, en: d, adet: 1, x: (ax + bx) / 2, y: (ay + by) / 2, katman: o.katman, kural });
-    else { onceki.adet++; if (d < onceki.en) { onceki.en = d; onceki.a = o; onceki.b = p; onceki.x = (ax + bx) / 2; onceki.y = (ay + by) / 2; onceki.katman = o.katman; onceki.kural = kural; } }
+    if (!onceki) ihlaller.set(k, { tur, a: o, b: p, en: d, adet: 1, x: (ax + bx) / 2, y: (ay + by) / 2, katman: o.katman, kural, dayanak });
+    else { onceki.adet++; if (d < onceki.en) { onceki.en = d; onceki.a = o; onceki.b = p; onceki.x = (ax + bx) / 2; onceki.y = (ay + by) / 2; onceki.katman = o.katman; onceki.kural = kural; onceki.dayanak = dayanak; } }
   };
+  const gecisIhlali = new Set();
   const delikIhlalleri = new Map(); // "bakır kno|delik kno" -> { d, bakir, delikli, kural }
   let enKucukAciklik = Infinity, enDarAciklik = null;
 
@@ -4760,7 +5177,8 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
       if (ayniHat && !ikisiUc) continue;                     // hatsız iz/geçiş ↔ hatsız öğe sınanmaz
       if (o.tip === 'gecis' && p.tip === 'gecis') {          // geçiş çifti yalnız ilk ortak katmanda bir kez sınanır
         const ortak = o.kimlik.katmanDizisi.find((k) => p.kimlik.katmanDizisi.includes(k));
-        if (o.katman !== ortak) continue;
+        // Özel kural katmana göre değişebilir; o zaman bütün ortak katmanlara bakılır, çift yine bir kez sayılır.
+        if (o.katman !== ortak && (!ozelKural || gecisIhlali.has(o.kimlik.kno + '|' + p.kimlik.kno))) continue;
       }
       const fo = bakirVar(o), fp = bakirVar(p);
       let bakirSina = true;
@@ -4779,8 +5197,8 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
       if (bakirSina) {
         const sA = fo ? o.sekil : o.delikSekil, sB = fp ? p.sekil : p.delikSekil;
         if (sA && sB && (fo || fp)) {
-          const kural = aciklikKurali(o, p);
           const d = sekilAciklik(sA, sB);
+          const dayanak = aciklikKurali(o, p), kural = dayanak?.mm ?? null;
           if (d < enKucukAciklik) enKucukAciklik = d;
           if (d > DEGME && (!enDarAciklik || d < enDarAciklik.d) && o.hat !== p.hat) { const [x, y] = sekilMerkezi(sA); enDarAciklik = { d, x, y, katman: o.katman, ne: `${o.tip === 'uc' ? o.ad : `"${hatGorunenAd(o.hat)}"`} ↔ ${p.tip === 'uc' ? p.ad : `"${hatGorunenAd(p.hat)}"`}` }; }
           const ikisiHatli = o.hat !== '' && p.hat !== '';
@@ -4789,7 +5207,7 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
               const halka = o.tip === 'iz' || p.tip === 'iz' ? (o.tip === 'iz' ? [p, sA] : [o, sB]) : null;
               if (halka && bosHalkaMi(halka[0], (dl) => sekilAciklik(dl, halka[1]))) { if (d <= DEGME) icHalka.push({ o: halka[0], hat: halka[0] === o ? p.hat : o.hat }); }
               else if (d <= DEGME && (!ikisiUc || ikisiHatli)) ihlalEkle(ikisiHatli ? 'kisa' : 'hatsizDegme', o, p, d, kural);
-              else if (!ayar.kapali.has('clearance')) ihlalEkle('aciklik', o, p, d, kural);
+              else if (!ayar.kapali.has('clearance')) { if (o.tip === 'gecis' && p.tip === 'gecis') gecisIhlali.add(o.kimlik.kno + '|' + p.kimlik.kno); ihlalEkle('aciklik', o, p, d, kural, dayanak); }
             }
           } else if (d <= DEGME && ikisiHatli && !hatBagiIstisnasi(o, p) && !kopruIstisnasi(o, p, d)) ihlalEkle('kisa', o, p, d, kural);
         }
@@ -4813,6 +5231,10 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
       }
     }
   }
+
+  /** Geçerli kuralı değiştirebilecek bir özel kural değerlendirilemediyse bulgu kesin sayılmaz. */
+  const kuralGuveni = (d) => (d?.belirsiz.length ? GUVEN.MUHTEMEL : GUVEN.KESIN);
+  const kuralNotu = (d) => (d?.belirsiz.length ? ` Projede özel kural var, değerlendirilemedi: ${d.belirsiz.slice(0, 3).map((a) => `"${a}"`).join(', ')}. Bu kural buraya uyuyorsa sınır farklı olabilir.` : d?.ad ? ` (Geçerli özel kural: "${d.ad}".)` : '');
 
   // Kısa devre ve açıklık bulguları
   let kisaSayaci = 0, aciklikSayaci = 0;
@@ -4848,9 +5270,9 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
     } else {
       aciklikSayaci++;
       ekle({
-        kod: 'K03', duzey: DUZEY.UYARI, guven: GUVEN.KESIN, kicad: 'clearance',
+        kod: 'K03', duzey: DUZEY.UYARI, guven: kuralGuveni(v.dayanak), kicad: 'clearance',
         baslik: 'İki hat arasındaki açıklık kuralın altında',
-        neden: `${adA} (${ne(v.a)}) ile ${adB} (${ne(v.b)}) arasında ${KATMAN_YER(v.katman)} ${mmY(Math.max(v.en, 0))} mm açıklık var; kural en az ${mmY(v.kural)} mm${v.adet > 1 ? ` (bu iki hat arasında ${v.adet} yerde)` : ''}. Dar açıklık üretimde kısa devre riskini artırır.`,
+        neden: `${adA} (${ne(v.a)}) ile ${adB} (${ne(v.b)}) arasında ${KATMAN_YER(v.katman)} ${mmY(Math.max(v.en, 0))} mm açıklık var; kural en az ${mmY(v.kural)} mm${v.adet > 1 ? ` (bu iki hat arasında ${v.adet} yerde)` : ''}. Dar açıklık üretimde kısa devre riskini artırır.${kuralNotu(v.dayanak)}`,
         duzeltme: 'Bakırları birbirinden uzaklaştırın. Üreticiniz daha dar açıklığı yapabiliyorsa proje kuralını ona göre düzeltin.',
         nerede: yer(v.x, v.y, v.katman), konum: `Kart · ${KATMAN_ADI(v.katman)} · ${hatGorunenAd(v.a.hat)} ↔ ${hatGorunenAd(v.b.hat)}`,
       });
@@ -4860,9 +5282,9 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
   if (kilifIci.size) {
     const l = [...kilifIci].sort((a, b) => a[1].en - b[1].en), [, ilk] = l[0];
     ekle({
-      kod: 'K03', duzey: ilk.en < 0.1 - EPS ? DUZEY.UYARI : DUZEY.ONERI, guven: GUVEN.KESIN, kicad: 'clearance',
+      kod: 'K03', duzey: ilk.en < 0.1 - EPS ? DUZEY.UYARI : DUZEY.ONERI, guven: kuralGuveni(ilk.dayanak), kicad: 'clearance',
       baslik: 'Parçanın kendi uçları arasındaki boşluk kuraldan dar',
-      neden: `${l.slice(0, 8).map(([k, v]) => `${k.ref || k.ad.split(':').pop()} (${mmY(v.en)} mm)`).join(', ')}${l.length > 8 ? ` ve ${l.length - 8} parça daha` : ''}: bitişik uçlar arasındaki boşluk ${mmY(ilk.kural)} mm'lik kuralın altında. Bu ölçü parçanın kılıfından gelir; üretici bu aralığı yapabiliyorsa sorun olmaz.`,
+      neden: `${l.slice(0, 8).map(([k, v]) => `${k.ref || k.ad.split(':').pop()} (${mmY(v.en)} mm)`).join(', ')}${l.length > 8 ? ` ve ${l.length - 8} parça daha` : ''}: bitişik uçlar arasındaki boşluk ${mmY(ilk.kural)} mm'lik kuralın altında. Bu ölçü parçanın kılıfından gelir; üretici bu aralığı yapabiliyorsa sorun olmaz.${kuralNotu(ilk.dayanak)}`,
       duzeltme: 'Üreticinizin en dar bakır aralığına bakın; yapabiliyorsa proje kuralını ona göre düzeltin, yapamıyorsa uçları inceltin.',
       nerede: yer(ilk.x, ilk.y, ilk.katman), konum: `Kart · ${KATMAN_ADI(ilk.katman)} · ${l[0][0].ref || 'sık aralıklı uçlar'}`,
       isaretler: l.slice(0, 40).map(([, v]) => ({ kart: true, x: v.x, y: v.y })),
@@ -5048,15 +5470,20 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false } = {
 
   // ------------------------------------------------------------ dolgu açıklığı, yerleşim, boşta bakır, kenar çizgisi, yasak bölge
   kartEkKurallari({
-    kart, ayar, ekle, yer, ham, ogeler, izgaralar, dolgular, delikler, bul, bakirVar, yerelAciklik, dolgusuzBolge, hatObekleri, hatsizGruplar, kapsam, kopruler, cevrilmis, icHalka, bosHalkaMi,
+    kart, ayar, ekle, yer, ham, ogeler, izgaralar, dolgular, delikler, bul, bakirVar, yerelAciklik, dolgusuzBolge, ozelUygula, enBuyukOzel: ozelKural?.enBuyuk ?? 0, kuralGuveni, kuralNotu, hatObekleri, hatsizGruplar, kapsam, kopruler, cevrilmis, icHalka, bosHalkaMi,
     sinif: (hat) => hatSinifi(ayar, hat, sinifOnbellek), ucSekli, mmY, KATMAN_ADI, KATMAN_YER,
     sabit: { TOL, EPS, KAYAN: PAY, DEGME },
   });
 
   // ------------------------------------------------------------ kapsam notları
-  kapsam.push(ayar.proVar ? 'Açıklık, delik ve iz kuralları proje dosyasından alındı.' : 'Proje dosyası (.kicad_pro) yüklenmediği için açıklık, delik ve iz genişliği kuralları bilinmiyor; kartta yalnızca kısa devre ve bağlantı denetlendi.');
+  if (druOku) {
+    const ac = druOku.kurallar.filter((k) => k.tur === 'clearance').length, diger = [...new Set(druOku.kurallar.filter((k) => k.tur !== 'clearance').map((k) => k.ad))];
+    if (druOku.hata) kapsam.push(`Özel kural dosyası (.kicad_dru) okunamadı: ${druOku.hata}. Açıklık bulguları yalnız proje dosyasındaki değerlere dayanır.`);
+    else kapsam.push(`Özel kural dosyası (.kicad_dru) okundu: ${ac} açıklık kuralı uygulandı${belirsizKurallar.size ? `; koşulu değerlendirilemeyen kurallar: ${[...belirsizKurallar].slice(0, 6).map((a) => `"${a}"`).join(', ')}` : ''}${diger.length ? `. Açıklıkla ilgili olmayan kurallar denetlenmedi: ${diger.slice(0, 6).map((a) => `"${a}"`).join(', ')}${diger.length > 6 ? ` ve ${diger.length - 6} kural daha` : ''}` : ''}.`);
+  }
+  kapsam.push(ayar.proVar ? `Açıklık, delik ve iz kuralları proje dosyasından${druOku && !druOku.hata ? ' ve özel kural dosyasından' : ''} alındı.` : 'Proje dosyası (.kicad_pro) yüklenmediği için açıklık, delik ve iz genişliği kuralları bilinmiyor; kartta yalnızca kısa devre ve bağlantı denetlendi.');
   if (varsayilanDolgu) kapsam.push(`${varsayilanDolgu} bakır alanın hesaplanmış dolgusu dosyada yok; bu alanların sınırı içindeki aynı hatlı uçlar birbirine bağlı varsayıldı. Dolgunun izlerle bölünüp bölünmediğini kendi programınızda denetleyin.`);
-  kapsam.push('Lehim maskesi, baskı (yazı) katmanı ve bakır dolgudaki ısıl bağlantı kolları denetlenmedi.');
+  kapsam.push('Baskı (yazı) katmanı ve bakır dolgudaki ısıl bağlantı kolları denetlenmedi.');
   {
     const AD = { clearance: 'hatlar arası açıklık', copper_edge_clearance: 'kart kenarına uzaklık', hole_clearance: 'delik–bakır açıklığı', drill_out_of_range: 'delik çapı', annular_width: 'halka genişliği', hole_to_hole: 'delikler arası uzaklık', track_width: 'iz genişliği' };
     const atlanan = Object.keys(AD).filter((k) => ayar.kapali.has(k)).map((k) => AD[k]);
@@ -5130,6 +5557,26 @@ function uyumKurallari(b, kart, kapali = new Set(), { cevrilmis = false } = {}) 
         isaretler: l.map((k) => ({ kart: true, x: k.x, y: k.y })),
       });
     }
+  }
+
+  // Aynı şema bağını (path) birden çok kılıf taşıyorsa bağ güvenilmezdir: kartta kopyalanıp adı değiştirilmiş parçalarda olur.
+  // Tek bulgu yazılır ve bu kılıflar referanslarıyla eşleştirilir; yoksa her birinden düzinelerce türetilmiş bulgu çıkar.
+  const bagSahibi = new Map();   // yol -> o yoldaki şema parçasının referansı
+  for (const bil of b.bilesenler.values()) for (const so of bil.sembolOrnekleri) bagSahibi.set(so.ornek.eskiYol + '/' + so.sembol.uuid, bil.ref);
+  for (const [yol, l] of yoldan) {
+    const refler = [...new Set(l.map((k) => k.ref))].sort((x, y) => x.localeCompare(y, 'tr', { numeric: true }));
+    if (l.length < 2 || refler.length < 2) continue;      // aynı adlı kopyalar U06'nın konusu
+    yoldan.delete(yol);
+    const sahip = bagSahibi.get(yol) ?? null, sira = [...l].sort((x, y) => x.ref.localeCompare(y.ref, 'tr', { numeric: true }));
+    const baskasi = sira.find((k) => k.ref !== sahip) ?? sira[0];
+    ekle({
+      kod: 'U08', duzey: DUZEY.UYARI, guven: GUVEN.KESIN, kicad: null,
+      baslik: 'Birden çok kılıf aynı şema bağını taşıyor',
+      neden: `${l.length} kılıf aynı şema bağını taşıyor: ${refler.slice(0, 12).join(', ')}${refler.length > 12 ? ' …' : ''} ${sahip ? `(bağın sahibi ${sahip})` : '(bu bağın şemada sahibi yok)'}. Kartta kopyalanıp adı değiştirilen parçalarda olur. KiCad kartı şemadan güncellerken bu parçaları silebilir ya da yanlış parçaya çevirebilir. Bu kılıflar burada referanslarına göre karşılaştırıldı.`,
+      duzeltme: 'Önce projenin yedeğini alın. Sonra KiCad\'de "Şematikten Baskı Devreyi Güncelle" penceresinde "Ayak izlerini referans tanımlayıcılarına göre şematik sembollerine yeniden bağla" seçeneğini işaretleyip güncelleyin; değişiklik listesini onaylamadan önce okuyun.',
+      nerede: yer(baskasi.x, baskasi.y, baskasi.katman), konum: `Kart · ${refler.slice(0, 6).join(', ')}${refler.length > 6 ? ' …' : ''}`, parca: baskasi.ref || null,
+      isaretler: sira.map((k) => ({ kart: true, x: k.x, y: k.y })),
+    });
   }
 
   const eslesenKilif = new Set();
@@ -5380,7 +5827,7 @@ return { uyumKurallari };
 
 // ===== src/uretici_sinirlari.mjs
 __m["src/uretici_sinirlari.mjs"] = (function () {
-// Kart üreticilerinin yayımladığı en küçük ölçüler (mm; 2 katman, 1 oz bakır). Değerler sayfaların okunduğu günkü hâlidir;
+// Kart üreticilerinin yayımladığı en küçük ölçüler (mm; 1 oz bakır). Değerler sayfaların okunduğu günkü hâlidir;
 // null: üreticinin standart tablosunda yazmıyor.
 const URETICILER = [
   // JLCPCB: iz/aralık 0,10; geçiş deliği 0,15, geçiş çapı 0,25 (halka 0,05); parça deliği halkası en az 0,18 (önerilen 0,25); frezeyle kesilen kenar 0,2
@@ -5389,7 +5836,15 @@ const URETICILER = [
   { ad: 'PCBWay', iz: 0.1, aralik: 0.1, delik: 0.15, gecisHalka: 0.15, ucHalka: 0.2, kenar: 0.25, url: 'https://www.pcbway.com/capabilities.html', tarih: '24.12.2026' },
 ];
 
-return { URETICILER };
+// Dört ve daha çok katmanlı kartlarda ayrı yayımlanan değerler (yalnız farklı olanlar).
+const COK_KATMAN = {
+  // JLCPCB: iz/aralık 0,09; kaplamalı deliğin halkası en az 0,15
+  JLCPCB: { iz: 0.09, aralik: 0.09, ucHalka: 0.15 },
+};
+/** Kartın katman sayısına göre üretici sınırları. PCBWay'in standart tablosu katman sayısına göre ayrım yapmaz. */
+const ureticiler = (katman) => URETICILER.map((u) => (katman >= 4 && COK_KATMAN[u.ad] ? { ...u, ...COK_KATMAN[u.ad] } : u));
+
+return { URETICILER, ureticiler };
 })();
 
 // ===== src/kurallar_guc.mjs
@@ -5398,14 +5853,23 @@ __m["src/kurallar_guc.mjs"] = (function () {
 // besleme bacağına uzaklığı, kartın ölçülerinin üretici sınırlarıyla karşılaştırılması.
 const { bulgu, DUZEY, GUVEN, hatGorunenAd } = __m["src/bulgu.mjs"];
 const { adindanGerilim } = __m["src/kurallar_elektrik.mjs"];
-const { parcaTuru } = __m["src/parca_tani.mjs"];
+const { kondansatorOku, parcaTuru } = __m["src/parca_tani.mjs"];
 const { sekilAciklik, sekilKutusu } = __m["src/geometri.mjs"];
-const { URETICILER } = __m["src/uretici_sinirlari.mjs"];
+const { ureticiler } = __m["src/uretici_sinirlari.mjs"];
 
 const BAKIR = 0.035;       // mm: 1 oz bakır kalınlığı (dosyada bakır kalınlığı güvenilir biçimde yazmaz)
 const KAPLAMA = 0.02;      // mm: geçiş deliğinin iç kaplaması (IPC-6012 sınıf 2 ortalaması 20 µm)
 const DEGME = 0.001;       // mm
 const KONDANSATOR_UZAK = 10; // mm: besleme bacağı ile en yakın kondansatör ucu arasındaki uzaklık bundan büyükse bildirilir
+/**
+ * Eski doğrusal regülatörler entegreler gibi yakın kondansatör istemez; üretici belgesinin verdiği uzaklıklar.
+ * enAz: sayılacak en küçük sığa (F) — LM337'nin girişinde yakındaki 100 nF, istenen 1 µF'ın yerini tutmaz.
+ */
+const DOGRUSAL_GIRIS = [
+  { desen: /(^|[^A-Z0-9])LM[123]17/i, uzak: 150, enAz: 0, kaynak: 'TI LM317 veri sayfası: süzgeç kondansatörüne uzaklık 6 inçi (150 mm) aşarsa 0,1 µF giriş kondansatörü önerilir' },
+  { desen: /(^|[^A-Z0-9])LM[123]37/i, uzak: 100, enAz: 0.99e-6, kaynak: 'TI LM337 veri sayfası: süzgeç kondansatörüne uzaklık 4 inçi (100 mm) aşarsa 1 µF giriş kondansatörü gerekir' },
+];
+const girisKurali = (so) => DOGRUSAL_GIRIS.find((q) => q.desen.test(so.deger) || q.desen.test(so.sembol.libId)) ?? null;
 const mmY = (v, n = 2) => String(Math.round(v * 10 ** n) / 10 ** n).replace('.', ',');
 const aY = (v) => `${String(v >= 10 ? Math.round(v) : Math.round(v * 10) / 10).replace('.', ',')} A`;
 const AKIM_KAYNAK = 'IPC-2221 bağıntısı: I = k · ΔT^0,44 · A^0,725 (A: mil², k: dış katman 0,048, iç katman 0,024; 35 µm bakır). Yaklaşık değerdir; paralel yollar ve bakır dolgunun soğutması hesaba katılmaz.';
@@ -5565,16 +6029,18 @@ function kondansatorUzakligi(b, kart, ks, ekle) {
     const l = kondansatorler.get(u.hat);
     if (!l) continue;                                    // hiç kondansatör yoksa T09 söylüyor
     let en = Infinity, c = null;
-    for (const q of l) { const d = Math.hypot(q.x - u.x, q.y - u.y); if (d < en) { en = d; c = q; } }
-    if (en > KONDANSATOR_UZAK && en > (uzak.get(p.so.ref)?.d ?? 0)) uzak.set(p.so.ref, { p, u, d: en, c });
+    const ozel = girisKurali(p.so), sinir = ozel?.uzak ?? KONDANSATOR_UZAK;
+    for (const q of l) { if (ozel?.enAz && !((kondansatorOku(bacakBul(b, q)?.so.deger ?? '') ?? Infinity) >= ozel.enAz)) continue; const d = Math.hypot(q.x - u.x, q.y - u.y); if (d < en) { en = d; c = q; } }
+    if ((c || ozel?.enAz) && en > sinir && en > (uzak.get(p.so.ref)?.d ?? 0)) uzak.set(p.so.ref, { p, u, d: en, c, ozel });
   }
   if (!uzak.size) return;
   const l = [...uzak.values()].sort((x, y) => y.d - x.d), v = l[0];
   ekle({
     kod: 'K32', duzey: DUZEY.ONERI, guven: GUVEN.MUHTEMEL,
     baslik: 'Besleme kondansatörü entegreden uzakta',
-    neden: `${l.slice(0, 6).map((q) => `${q.p.so.ref} (${q.p.so.deger}) ${q.u.numara}. ucuna en yakın kondansatör ${q.c.kilif.ref}, ${Math.round(q.d)} mm uzakta`).join('; ')}${l.length > 6 ? ` … (toplam ${l.length} parça)` : ''}. Uzaktaki kondansatör, ani akım çekişlerinde besleme gerilimini tutamaz; parça kararsız çalışabilir.`,
-    duzeltme: 'Her entegrenin besleme bacağının yanına (birkaç milimetre) 100 nF kondansatör yerleştirin; öbür ucu en kısa yoldan toprağa bağlayın.',
+    neden: `${l.slice(0, 6).map((q) => `${q.p.so.ref} (${q.p.so.deger}) ${q.u.numara}. ${q.c ? `ucuna en yakın ${q.ozel?.enAz ? '1 µF ya da büyük ' : ''}kondansatör ${q.c.kilif.ref}, ${Math.round(q.d)} mm uzakta${q.ozel ? ` (bu parçada sınır ${q.ozel.uzak} mm)` : ''}` : 'ucunun hattında 1 µF ya da büyük kondansatör yok'}`).join('; ')}${l.length > 6 ? ` … (toplam ${l.length} parça)` : ''}. Uzaklık, uçların ortaları arasında düz çizgiyle ölçüldü; bakır yolu daha uzun olabilir. Uzaktaki kondansatör, ani akım çekişlerinde besleme gerilimini tutamaz; parça kararsız çalışabilir.`,
+    duzeltme: l.some((q) => !q.ozel) ? 'Her entegrenin besleme bacağının yanına (birkaç milimetre) 100 nF kondansatör yerleştirin; öbür ucu en kısa yoldan toprağa bağlayın.' : `Regülatörün giriş ucunun yakınına ${l.some((q) => q.ozel.enAz) ? 'en az 1 µF' : '100 nF'} kondansatör yerleştirin.`,
+    kaynak: [...new Set(l.map((q) => q.ozel?.kaynak).filter(Boolean))].join(' · '),
     nerede: { kart: true, x: v.u.x, y: v.u.y, katman: v.u.ogeler?.[0]?.katman ?? 'F.Cu' }, konum: `Kart · ${v.p.so.ref}.${v.u.numara}`, parca: v.p.so.ref,
     isaretler: l.slice(0, 40).map((q) => ({ kart: true, x: q.u.x, y: q.u.y })),
   });
@@ -5586,6 +6052,7 @@ const OLCULER = [['iz', 'İz genişliği'], ['aralik', 'Bakırlar arası boşluk
 function uretilebilirlik(kart, ks, ekle, tablolar) {
   const { ogeler, izgaralar, delikler, bakirVar } = ks.ic;
   if (!ogeler.length) return;
+  const katmanSayisi = kart.bakirKatmanlar.length, URETICILER = ureticiler(katmanSayisi);
   const en = {};   // ölçü -> { v, x, y, katman, ne }
   const dene = (alan, v, x, y, katman, ne) => { if (Number.isFinite(v) && v > 0 && (!en[alan] || v < en[alan].v)) en[alan] = { v, x, y, katman, ne }; };
   for (const t of kart.izler) if (kart.bakirKatmanlar.includes(t.katman)) dene('iz', t.en, (t.x1 + t.x2) / 2, (t.y1 + t.y2) / 2, t.katman, `"${hatGorunenAd(t.hat)}" izi`);
@@ -5619,7 +6086,7 @@ function uretilebilirlik(kart, ks, ekle, tablolar) {
   if (!satirlar.length) return;
   tablolar.push({
     ad: 'Kartın en küçük ölçüleri ve üretici sınırları',
-    aciklama: 'Üreticilerin yayımladığı en küçük değerler (2 katman, 1 oz bakır). ✓ yapılabilir, ✗ sınırın altında. Sınıra yakın ölçüler ek ücret ve hata oranı getirir; siparişten önce üreticinizin güncel sayfasına bakın.',
+    aciklama: `Üreticilerin yayımladığı en küçük değerler (${katmanSayisi >= 4 ? 'çok katmanlı kart' : '2 katman'}, 1 oz bakır). ✓ yapılabilir, ✗ sınırın altında. Sınıra yakın ölçüler ek ücret ve hata oranı getirir; siparişten önce üreticinizin güncel sayfasına bakın.`,
     basliklar: ['Ölçü', 'Bu kartta en küçük', ...URETICILER.map((u) => u.ad)], satirlar, yerler,
     kaynak: URETICILER.map((u) => `${u.ad}: ${u.url} (${u.tarih})`).join(' · '),
   });
@@ -5638,6 +6105,274 @@ function uretilebilirlik(kart, ks, ekle, tablolar) {
 }
 
 return { izAkimi, gecisEsdegeri, gucKurallari };
+})();
+
+// ===== src/kurallar_tasarim_devre.mjs
+__m["src/kurallar_tasarim_devre.mjs"] = (function () {
+// Tasarım bilgisi kurallarının üçüncü bölümü (T36 – T44): gerçek tasarımcıların sonradan düzelttiği hatalardan çıkarılan kurallar.
+// Hepsi yalnız bağlantı listesinden çalışır; parça türü ve görevler adlardan çıkarıldığı için bulgular "muhtemel" güvenle yazılır.
+const { DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
+const { direncOku } = __m["src/parca_tani.mjs"];
+
+const kimlik = (so) => `${so.deger} ${so.sembol.libId.split(':').pop()}`;
+const sadeAd = (ad) => ad.replace(/~\{([^}]*)\}/g, '$1').replace(/\{slash\}/g, '/').toUpperCase();
+const adParcalari = (ad) => sadeAd(ad).split(/[/(),\s|]+/).filter(Boolean);
+const bacakYaz = (c, p, x) => c.ekle({ guven: GUVEN.MUHTEMEL, nerede: c.konumu(p), konum: `${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`, parca: p.so.ref, hat: p.hat, ...x });
+const uclar = (c, hat) => (hat ? hat.bacaklar.filter(c.gercek) : []);
+const adliHat = (hat) => !/^(Net-\(|unconnected-\()/.test(hat.ad);
+/** İki uçlu parçanın türü verilenlerden biriyse öbür ucundaki hat. */
+const karsiHat = (c, p, turler) => (turler.includes(c.tur(p.so)) ? c.karsiBacak(p)?.hat ?? null : null);
+
+function tasarimDevreKurallari(c) {
+  karisanUzatilmis(c);
+  ikiAdliBesleme(c);
+  sahipsizVbus(c);
+  artiGeriBesleme(c);
+  tersKoruma(c);
+  ayrilmisToprak(c);
+  cekmesizAcikKolektor(c);
+  onyuklemeKondansatoru(c);
+  sekizliBellek(c);
+}
+
+// ================================================================ T36: karşıt hatlar seri direncin iki yanında ya da hat adında karışıyor
+const CIFTLER = [
+  { ad: 'I²C', a: /^(I2C\d*_?)?SDA(IN|OUT|\d*|[AB])$/, b: /^(I2C\d*_?)?SCL(IN|OUT|\d*|[AB])$/, ne: 'SDA ve SCL', hatA: /(^|[_\-.])SDA\d*($|[_\-.])/, hatB: /(^|[_\-.])SCL\d*($|[_\-.])/ },
+  { ad: 'USB', a: /^(USB_?|U)?(D\+|DP|D_P|DPLUS)\d*$/, b: /^(USB_?|U)?(D-|DM|DN|D_N|D_M|DMINUS)\d*$/, ne: 'D+ ve D−', hatA: /(^|[_\-.])(USB_?)?(D\+|DP|D_P)($|[_\-.])/, hatB: /(^|[_\-.])(USB_?)?(D-|DM|DN|D_N)($|[_\-.])/ },
+];
+function karisanUzatilmis(c) {
+  const bildirilen = new Set();
+  const gorev = (k, p) => { const l = adParcalari(p.ad), a = l.some((s) => k.a.test(s)), b = l.some((s) => k.b.test(s)); return a === b ? null : a ? 'a' : 'b'; };
+  for (const hat of c.b.hatlar) {
+    if (c.rayMi(hat)) continue;
+    const l = uclar(c, hat);
+    if (l.length < 2 || l.length > 24) continue;
+    const ilgili = l.filter((p) => ['entegre', 'baglanti'].includes(c.tur(p.so)));
+    if (!ilgili.length) continue;
+    // --- seri dirençten sonra
+    for (const r of l) {
+      const o = karsiHat(c, r, ['direnc', 'boncuk']);
+      if (!o || o === hat || c.rayMi(o) || bildirilen.has(r.so.ref)) continue;
+      const deger = direncOku(r.so.deger);
+      if (c.tur(r.so) === 'direnc' && !(deger !== null && deger <= 330)) continue;   // büyük direnç seri uçlandırma değildir
+      for (const k of CIFTLER) for (const p of ilgili) {
+        const g = gorev(k, p);
+        if (g === null) continue;
+        const q = uclar(c, o).find((x) => x.so.ref !== p.so.ref && ['entegre', 'baglanti'].includes(c.tur(x.so)) && gorev(k, x) !== null && gorev(k, x) !== g);
+        if (!q || bildirilen.has(r.so.ref)) continue;
+        bildirilen.add(r.so.ref);
+        bacakYaz(c, p, {
+          kod: 'T36', duzey: DUZEY.HATA, baslik: `${k.ad} hatları seri dirençte karışmış`,
+          neden: `${bacakAdi(p)}, ${r.so.ref} (${r.so.deger}) direnci üzerinden ${bacakAdi(q)} ucuna gidiyor. ${k.ad} bağlantısında ${k.ne} hatları birbirine geçmemeli; aynı adlı bacaklar birbirine bağlanır.`,
+          duzeltme: `${p.so.ref} ile ${q.so.ref} arasındaki iki hattı bir uçta yer değiştirin.`,
+        });
+      }
+    }
+    // --- hat adı bir görevi, entegrenin bacağı karşıtını söylüyor
+    if (!adliHat(hat)) continue;
+    const ad = sadeAd(hat.ad.split('/').pop());
+    for (const k of CIFTLER) {
+      const ha = k.hatA.test(ad), hb = k.hatB.test(ad);
+      if (ha === hb) continue;
+      const ters = ilgili.filter((p) => c.tur(p.so) === 'entegre' && gorev(k, p) === (ha ? 'b' : 'a')), uyan = ilgili.some((p) => gorev(k, p) === (ha ? 'a' : 'b'));
+      if (!ters.length || uyan) continue;      // karşıt adlı bacak da varsa T25 söylüyor
+      if (bildirilen.has(ters[0].so.ref + k.ad)) continue;
+      bildirilen.add(ters[0].so.ref + k.ad);
+      bacakYaz(c, ters[0], {
+        kod: 'T36', duzey: DUZEY.UYARI, baslik: `${k.ad} bacağı karşıt adlı hatta bağlı`,
+        neden: `${bacakAdi(ters[0])} "${hatGorunenAd(hat.ad)}" hattına bağlı. Bacağın adı ile hattın adı ${k.ne} çiftinin karşıt uçlarını söylüyor; iki hat bu parçada yer değiştirmiş olabilir.`,
+        duzeltme: `${ters[0].so.ref} parçasında ${k.ne} bağlantılarını denetleyin; karışmışsa yer değiştirin, yalnız ad yanlışsa hattın adını düzeltin.`,
+      });
+    }
+  }
+}
+
+// ================================================================ T37: aynı gerilimin iki ayrı yazılışı iki ayrı hat olmuş
+function ikiAdliBesleme(c) {
+  const YALIN = /^\+?(\d+)(?:V(\d*)|[.,](\d+)V)$/i;
+  const grup = new Map();
+  for (const h of c.b.hatlar) {
+    const ad = h.ad.split('/').pop(), m = YALIN.exec(ad);
+    if (!m || !uclar(c, h).length) continue;
+    const v = Number(`${m[1]}.${m[2] || m[3] || 0}`), l = grup.get(v);
+    if (l) l.push(h); else grup.set(v, [h]);
+  }
+  for (const [v, l] of grup) {
+    if (l.length < 2 || new Set(l.map((h) => h.ad.split('/').pop().toUpperCase())).size < 2) continue;
+    const [az, cok] = [...l].sort((x, y) => uclar(c, x).length - uclar(c, y).length);
+    // Boncuk, sıfır ohm, köprü, sigorta ya da diyotla birleşiyorlarsa bilerek ayrılmıştır.
+    const birlesik = uclar(c, az).some((p) => { const o = karsiHat(c, p, ['boncuk', 'kopru', 'sigorta', 'diyot', 'bobin', 'direnc']); return o && l.includes(o); })
+      || uclar(c, az).some((p) => ['kopru', 'mosfet', 'anahtar'].includes(c.tur(p.so)) && c.tumBacaklar(p.so).some((q) => q.hat !== az && l.includes(q.hat)));
+    if (birlesik) continue;
+    // İki hattın da kendi kaynağı varsa (iki regülatör) ayrı olmaları olağandır.
+    const kaynakli = (h) => uclar(c, h).some((p) => p.tur === 'power_out' || /^(VO|VOUT|OUT|OUTPUT|SW|LX)$/i.test(p.ad));
+    if (kaynakli(az) && kaynakli(cok)) continue;
+    const p = uclar(c, az)[0];
+    bacakYaz(c, p, {
+      kod: 'T37', duzey: DUZEY.UYARI, baslik: 'Aynı gerilim iki ayrı adla yazılmış, hatlar birleşmiyor',
+      neden: `"${hatGorunenAd(az.ad)}" (${uclar(c, az).slice(0, 4).map((q) => `${q.so.ref}.${q.numara}`).join(', ')}) ile "${hatGorunenAd(cok.ad)}" (${uclar(c, cok).length} uç) aynı gerilimi (${c.vY(v)}) anlatıyor ama ayrı iki hat. Adı farklı yazılan hatlar birleşmez; bir taraf beslemesiz kalabilir.`,
+      duzeltme: 'İki hat aynı besleme ise adlarını birebir aynı yazın. Bilerek ayrıysa adlarına ayırt edici bir ek koyun.',
+    });
+  }
+}
+
+// ================================================================ T38: USB bağlayıcısının VBUS'ı hiçbir yere gitmiyor
+function sahipsizVbus(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'baglanti' || !/usb/i.test(`${kimlik(so)} ${so.kilif ?? ''}`)) continue;
+    const vb = c.tumBacaklar(so).filter((p) => /^VBUS\d*$/i.test(p.ad) && p.hat);
+    if (!vb.length || vb.some((p) => p.hat.ad.startsWith('unconnected-('))) continue;
+    if (!vb.every((p) => uclar(c, p.hat).every((q) => q.so.ref === so.ref)) || !adliHat(vb[0].hat)) continue;
+    bacakYaz(c, vb[0], {
+      kod: 'T38', duzey: DUZEY.UYARI, baslik: 'USB bağlayıcısının besleme uçları hiçbir parçaya gitmiyor',
+      neden: `${so.ref} parçasının VBUS uçları "${hatGorunenAd(vb[0].hat.ad)}" hattında, ama bu hatta bağlayıcının kendisinden başka uç yok. Kart USB'den beslenecekse beslenmez.`,
+      duzeltme: 'Hattı kartın besleme girişine bağlayın (ad farklı yazılmış olabilir). USB beslemesi bilerek kullanılmıyorsa uçlara "bağlantı yok" işareti koyun.',
+    });
+  }
+}
+
+// ================================================================ T39: işlemsel yükselteçte yalnız artı geri besleme
+function artiGeriBesleme(c) {
+  const EDILGEN = ['direnc', 'kondansator', 'bobin', 'boncuk', 'diyot', 'zener', 'kopru', 'led'];
+  for (const so of c.b.sembolOrnekleri) {
+    if (!so.netlisteGirer || c.tur(so) !== 'entegre') continue;
+    const bl = so.bacaklar, arti = bl.filter((p) => /^(\+|IN\d?[AB]?\+|\+IN)$/i.test(p.ad)), eksi = bl.filter((p) => /^(-|−|IN\d?[AB]?-|-IN)$/i.test(p.ad));
+    const ck = bl.filter((p) => p.tur === 'output' || /^(OUT|VOUT|O)$/i.test(p.ad));
+    if (arti.length !== 1 || eksi.length !== 1 || ck.length !== 1) continue;
+    const tanim = `${kimlik(so)} ${so.lib.ozellikler.get('ki_keywords') ?? ''} ${so.lib.ozellikler.get('Description') ?? so.lib.ozellikler.get('ki_description') ?? ''}`;
+    if (/comparator|karşılaştır|schmitt|LM[123]?[23]93|LM[123]39|LM311|TLV3\d{3}|MCP65|instrument|current.?sens|differential|INA\d/i.test(tanim) || !/op-?amp|operational|opamp|amplifier/i.test(tanim)) continue;
+    const O = ck[0].hat, P = arti[0].hat, E = eksi[0].hat;
+    if (!O || !P || !E || O === E || uclar(c, O).length < 2) continue;
+    const dogrudanArti = O === P || uclar(c, O).some((p) => karsiHat(c, p, ['direnc', 'kopru']) === P);
+    if (!dogrudanArti || c.rayMi(P)) continue;
+    // Çıkıştan eksi girişe herhangi bir yol (transistör ve entegreler dâhil) varsa karar verilmez.
+    const gorulen = new Set([O]), kuyruk = [[O, 0]];
+    let eksiYol = false;
+    while (kuyruk.length && !eksiYol) {
+      const [h, d] = kuyruk.shift();
+      if (h === E) { eksiYol = true; break; }
+      if (d >= 5 || uclar(c, h).length > 40) continue;
+      for (const p of uclar(c, h)) {
+        if (p.so.ref === so.ref && p.so === so) continue;
+        const t = c.tur(p.so);
+        if (!EDILGEN.includes(t) && !['bjt', 'mosfet', 'transistor', 'entegre', 'baglanti', 'anahtar', 'role', 'bilinmiyor'].includes(t)) continue;
+        if (t === 'entegre' && c.tumBacaklar(p.so).length > 20) continue;
+        for (const q of c.tumBacaklar(p.so)) if (q.hat && !gorulen.has(q.hat) && !c.rayMi(q.hat)) { gorulen.add(q.hat); kuyruk.push([q.hat, d + 1]); }
+      }
+    }
+    if (eksiYol) continue;
+    bacakYaz(c, arti[0], {
+      kod: 'T39', duzey: DUZEY.UYARI, baslik: 'İşlemsel yükselteçte yalnız artı geri besleme var',
+      neden: `${so.ref} (${so.deger}) yükseltecinin çıkışı artı girişine dönüyor, eksi girişine dönen bir yol yok. Bu bağlantıyla çıkış bir uçta kilitlenir; yükselteç ya da izleyici olarak çalışmaz.`,
+      duzeltme: 'Yükselteç amaçlandıysa artı ve eksi girişleri yer değiştirin. Eşikli karşılaştırıcı olarak kullanılıyorsa bu uyarıyı yok sayın.',
+    });
+  }
+}
+
+// ================================================================ T40: MOSFET geçidindeki koruma diyodu ters
+function tersKoruma(c) {
+  for (const so of c.bilesenler) {
+    if (!['diyot', 'zener'].includes(c.tur(so))) continue;
+    const ak = c.anotKatot(so);
+    if (!ak?.A.hat || !ak.K.hat || !c.toprakMi(ak.K.hat) || c.rayMi(ak.A.hat)) continue;
+    const g = uclar(c, ak.A.hat).find((p) => c.tur(p.so) === 'mosfet' && /^G(ATE)?\d*$/i.test(p.ad));
+    if (!g) continue;
+    const S = c.tumBacaklar(g.so).find((p) => /^S(OURCE)?\d*$/i.test(p.ad));
+    if (!S?.hat || !c.toprakMi(S.hat)) continue;
+    // P kanallıda (kaynak artı tarafta) bu yön doğrudur; "VSS" adlı artı ya da eksi beslemeli devrede de karar verilmez.
+    const tanim = `${kimlik(g.so)} ${g.so.lib.ozellikler.get('ki_keywords') ?? ''} ${g.so.lib.ozellikler.get('Description') ?? g.so.lib.ozellikler.get('ki_description') ?? ''}`;
+    if (/pmos|p-?mosfet|p-?channel|p-?ch\b/i.test(tanim) || !/^(.*\/)?[ADPS]?GND\w*$/i.test(S.hat.ad)) continue;
+    bacakYaz(c, ak.A, {
+      kod: 'T40', duzey: DUZEY.UYARI, baslik: 'MOSFET geçidindeki diyot ters bağlanmış görünüyor',
+      neden: `${so.ref} (${so.deger}) diyodunun anodu ${g.so.ref} parçasının geçidinde, katodu toprakta. Bu yönde diyot yaklaşık 0,7 V'ta iletir; geçit gerilimi eşiğe ulaşamaz ve MOSFET açılmaz.`,
+      duzeltme: 'Geçidi korumak için diyodu ters çevirin: katot geçide, anot toprağa.',
+    });
+  }
+}
+
+// ================================================================ T41: entegrenin toprak bacağı devrenin toprağından ayrı kalmış
+function ayrilmisToprak(c) {
+  if (!c.b.hatlar.some((h) => c.toprakMi(h))) return;
+  const gorulen = new Set();
+  for (const p of c.b.bacaklar) {
+    if (!c.gercek(p) || !p.hat || p.tur !== 'power_in' || c.tur(p.so) !== 'entegre' || !/^(GND|AGND|PGND|DGND|VSS)\d*$/i.test(p.ad)) continue;
+    if (adliHat(p.hat) || c.rayMi(p.hat) || gorulen.has(p.hat)) continue;
+    const l = uclar(c, p.hat);
+    if (l.length < 2 || !l.some((q) => q.so.ref !== p.so.ref)) continue;
+    gorulen.add(p.hat);
+    // Toprağa giden herhangi bir parça (ölçü direnci, bobin, transistör …) ya da bağlantı ucu varsa bilerek yapılmıştır.
+    if (l.some((q) => q.so.ref !== p.so.ref && (['baglanti', 'testnoktasi', 'bilinmiyor'].includes(c.tur(q.so)) || (c.tur(q.so) !== 'kondansator' && c.tumBacaklar(q.so).some((x) => c.toprakMi(x.hat)))))) continue;
+    if (c.tumBacaklar(p.so).some((q) => q !== p && c.toprakMi(q.hat))) continue;
+    bacakYaz(c, p, {
+      kod: 'T41', duzey: DUZEY.HATA, baslik: 'Toprak bacağı devrenin toprağına bağlı değil',
+      neden: `${bacakAdi(p)} yalnız ${l.filter((q) => q !== p).slice(0, 6).map((q) => `${q.so.ref}.${q.numara}`).join(', ')} ile bağlı; bu küçük öbekten devrenin toprağına giden bir yol yok. Parça beslenemez.`,
+      duzeltme: 'Öbeğe toprak simgesi koyun ya da teli toprak hattına bağlayın.',
+    });
+  }
+}
+
+// ================================================================ T42: yalnız aşağı çeken transistörün sürdüğü giriş, çekme direnci yok
+function cekmesizAcikKolektor(c) {
+  for (const hat of c.b.hatlar) {
+    if (c.rayMi(hat)) continue;
+    const l = uclar(c, hat);
+    if (l.length < 2 || l.length > 12) continue;
+    const suren = l.filter((p) => (c.tur(p.so) === 'bjt' && /^C$/i.test(p.ad)) || (c.tur(p.so) === 'mosfet' && /^D(RAIN)?$/i.test(p.ad)));
+    if (!suren.length || !suren.every((p) => c.tumBacaklar(p.so).some((q) => /^(E|S|SOURCE)$/i.test(q.ad) && c.toprakMi(q.hat)))) continue;
+    const giris = l.filter((p) => c.tur(p.so) === 'entegre' && p.tur === 'input');
+    const baska = l.filter((p) => !suren.includes(p) && !giris.includes(p));
+    if (!giris.length || baska.some((p) => !['baglanti', 'testnoktasi', 'anahtar'].includes(c.tur(p.so)))) continue;
+    const disari = baska.some((p) => c.tur(p.so) === 'baglanti');
+    bacakYaz(c, giris[0], {
+      kod: 'T42', duzey: disari ? DUZEY.ONERI : DUZEY.UYARI, baslik: 'Girişi yalnız aşağı çeken bir transistör sürüyor, çekme direnci yok',
+      neden: `"${hatGorunenAd(hat.ad)}" hattını ${suren.map((p) => p.so.ref).join(', ')} toprağa çekebiliyor; ama hattı yukarı çeken bir direnç yok. Transistör kapalıyken ${bacakAdi(giris[0])} belirsiz kalır.${disari ? ' Hat bir bağlantı ucuna da gidiyor; direnç karşı kartta olabilir.' : ''}`,
+      duzeltme: 'Hattan artı beslemeye bir direnç ekleyin (çoğu durumda 4,7 kΩ – 10 kΩ). Girişin içinde çekme direnci olduğu belgesinde yazıyorsa bu bulguyu yok sayın.',
+    });
+  }
+}
+
+// ================================================================ T43: anahtarlamalı çeviricinin önyükleme (BOOT) kondansatörü yanlış hatta
+function onyuklemeKondansatoru(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const bl = c.tumBacaklar(so);
+    const B = bl.filter((p) => /^(BOOT|BST|CBOOT|VBST|BOOST|BOOTSTRAP)$/i.test(sadeAd(p.ad))), S = bl.filter((p) => /^(SW|PH|LX|PHASE|VSW)\d*$/i.test(sadeAd(p.ad)) && p.hat);
+    if (B.length !== 1 || !S.length || !B[0].hat || B[0].hat.ad.startsWith('unconnected-(')) continue;
+    const sw = new Set(S.map((p) => p.hat)), ilk = B[0].hat;
+    if (sw.has(ilk)) continue;
+    const hatlar = [ilk];
+    for (const p of uclar(c, ilk)) { const o = karsiHat(c, p, ['direnc']); if (o && !c.rayMi(o) && !sw.has(o)) hatlar.push(o); }   // küçük seri direnç
+    const konds = hatlar.flatMap((h) => uclar(c, h).filter((p) => c.tur(p.so) === 'kondansator').map((p) => ({ so: p.so, o: c.karsiBacak(p)?.hat ?? null })));
+    if (konds.some((k) => k.o && (sw.has(k.o) || uclar(c, k.o).some((p) => { const r = karsiHat(c, p, ['direnc']); return r && sw.has(r); })))) continue;
+    if (!konds.length && uclar(c, ilk).some((p) => p.so.ref !== so.ref)) continue;      // başka düzen (diyotlu, dış sürücülü): karar verilmez
+    const yanlis = konds[0];
+    bacakYaz(c, B[0], {
+      kod: 'T43', duzey: DUZEY.HATA, baslik: yanlis ? 'Önyükleme kondansatörü anahtarlama hattına gitmiyor' : 'Önyükleme kondansatörü bağlı değil',
+      neden: yanlis
+        ? `${bacakAdi(B[0])} ucundaki ${yanlis.so.ref} kondansatörünün öbür ucu "${hatGorunenAd(yanlis.o?.ad ?? '')}" hattında; ${bacakAdi(S[0])} hattında ("${hatGorunenAd(S[0].hat.ad)}") olmalı. Üst anahtar sürülemez; çevirici çalışmaz, parça zarar görebilir.`
+        : `${bacakAdi(B[0])} ucunda kondansatör yok. Bu uç ile ${bacakAdi(S[0])} arasında, çoğu parçada 100 nF'lık bir kondansatör gerekir.`,
+      duzeltme: 'Önyükleme kondansatörünü BOOT ile SW uçları arasına bağlayın; değerini parçanın belgesinden alın.',
+      kaynak: 'Örnek: TI TPS54202 veri sayfası (SLVSD26), BOOT ile SW arasına 0,1 µF. Yanlış bağlanan önyükleme kondansatörünün kartı bozduğu bir örnek: PCBUnit (arXiv:2612.27211).',
+    });
+  }
+}
+
+// ================================================================ T44: ESP32-S3 modülünde bellek için ayrılmış uçlar kullanılmış
+function sekizliBellek(c) {
+  for (const so of c.bilesenler) {
+    if (!/ESP32-?S3-?WROOM-?1U?-?N\d+R(8|16)/i.test(`${so.deger} ${so.sembol.libId}`)) continue;
+    const dolu = c.tumBacaklar(so).filter((p) => /(^|[^0-9])(GPIO|IO)(35|36|37)($|[^0-9])/i.test(p.ad) && p.hat && uclar(c, p.hat).some((q) => q.so.ref !== so.ref && c.tur(q.so) !== 'testnoktasi'));
+    if (!dolu.length) continue;
+    bacakYaz(c, dolu[0], {
+      kod: 'T44', duzey: DUZEY.HATA, baslik: 'ESP32-S3 modülünde belleğe ayrılmış uçlar kullanılmış',
+      neden: `${so.ref} (${so.deger}) sekiz hatlı belleği olan bir modül; ${dolu.map((p) => bacakAdi(p)).join(', ')} modülün içinde bu belleğe bağlıdır ve dışarıda kullanılamaz.`,
+      duzeltme: 'Bu bağlantıları başka uçlara taşıyın ya da dört hatlı bellekli (R2) modül seçin.',
+      kaynak: 'Espressif, ESP32-S3 donanım tasarım kılavuzu, "Schematic Checklist": sekiz hatlı bellek GPIO33–GPIO37 uçlarını kullanır.',
+    });
+  }
+}
+
+return { tasarimDevreKurallari };
 })();
 
 // ===== src/parca_bilgisi.mjs
@@ -5670,6 +6405,10 @@ const K = {
   sot323: { ad: 'SOT-323', desen: /SOT-?323|SC-?70(?!-?[5-6])/i },
   sekizli: { ad: '8 bacaklı kılıf', desen: /(DIP|SOIC|SOP|SO|TSSOP|MSOP|VSSOP|SSOP)-?8(?![0-9])|SOT-?23-8/i },
   ondortlu: { ad: '14 bacaklı kılıf', desen: /(DIP|SOIC|SOP|SO|TSSOP|SSOP)-?14(?![0-9])/i },
+  sot235: { ad: 'SOT-23-5', desen: /SOT-?23-?5|TSOT-?23-?5/i },
+  sot236: { ad: 'SOT-23-6', desen: /SOT-?23-?6|TSOT-?23-?6/i },
+  sc705: { ad: 'SC-70-5', desen: /SC-?70-?5|SOT-?353/i },
+  msop10: { ad: 'MSOP-10', desen: /(MSOP|VSSOP)-?10(?![0-9])/i },
   sot89: { ad: 'SOT-89', desen: /SOT-?89/i },
   to126: { ad: 'TO-126', desen: /TO-?126|TO-?225|SOT-?32(?![0-9])/i },
   to220bes: { ad: 'TO-220 (5 bacak)', desen: /TO-?220-?5|TO-?220[^0-9]*_?5(?![0-9])|TO-?220F?-5/i },
@@ -5686,7 +6425,7 @@ const DORTLU_ISLEMSEL = { 1: B('cikis'), 2: B('eksiGiris'), 3: B('artiGiris'), 4
 const IKILI_ISLEMSEL = { 1: B('cikis'), 2: B('eksiGiris'), 3: B('artiGiris'), 4: B('eksiBesleme'), 5: B('artiGiris'), 6: B('eksiGiris'), 7: B('cikis'), 8: B('besleme') };
 
 /**
- * @typedef {{ad:string, sinif:'regulator'|'bjt'|'mosfet'|'islemsel'|'zamanlayici', desen:RegExp, standart:boolean,
+ * @typedef {{ad:string, sinif?:'regulator'|'bjt'|'mosfet'|'islemsel'|'zamanlayici', adlar?:Record<string,RegExp>, desen:RegExp, standart:boolean,
  *   ortak:boolean, kiliflar:{ad:string, desen:RegExp, duzenler:{ad:string, bacaklar:Record<string,string[]>}[]}[], kaynak:string}} ParcaKaydi
  * standart: bacak sırası birden çok üretici belgesinde aynı (uyuşmazlık "Kesin" bildirilebilir).
  * ortak: kayıttaki bütün kılıflarda sıra aynı (kılıf yazılmamışsa da karşılaştırılabilir).
@@ -5854,7 +6593,82 @@ const PARCALAR = [
     kiliflar: [kilif(K.ondortlu, duzen('üretici belgesi', DORTLU_ISLEMSEL))],
     kaynak: 'Texas Instruments LM124 / LM224 / LM324 / LM2902 veri sayfası (SLOS066), "Pin Functions" (14 bacaklı kılıflar): 1 = çıkış 1, 2 = eksi giriş 1, 3 = artı giriş 1, 4 = artı besleme, 5 = artı giriş 2, 6 = eksi giriş 2, 7 = çıkış 2, 8 = çıkış 3, 9 = eksi giriş 3, 10 = artı giriş 3, 11 = toprak / eksi besleme, 12 = artı giriş 4, 13 = eksi giriş 4, 14 = çıkış 4. Texas Instruments LM324-N (SNOSC16) veri sayfasında sıra aynı.',
   },
+  // ---- Bacakları belgedeki adıyla karşılaştırılan parçalar (adlar: belgedeki ad -> simgelerde görülen yazılışları)
+  {
+    ad: 'LM337 ayarlı eksi regülatör', sinif: 'regulator', standart: true, ortak: false,
+    desen: /(^|[^A-Z0-9])LM[123]37[A-Z]{0,4}($|[^0-9])/i,
+    kiliflar: [kilif(K.to220, duzen('üretici belgesi', { 1: B('ayar'), 2: B('giris'), 3: B('cikis') }))],
+    kaynak: 'Texas Instruments LM337 veri sayfası, "Pin Functions" (TO-220): 1 = ayar, 2 = giriş (soğutma kulağı da giriş), 3 = çıkış.',
+  },
+  {
+    ad: 'INA128 / INA129 ölçü yükselteci', standart: true, ortak: true, desen: /(^|[^A-Z0-9])INA12[89][A-Z]{0,4}($|[^0-9])/i,
+    adlar: { RG: /^RG\d?$/, 'VIN−': /^([-−](IN)?|V?IN[-−]|IN[-−])$/, 'VIN+': /^(\+(IN)?|V?IN\+)$/, 'V−': /^(V[-−]|VS[-−]|[-−]VS)$/, REF: /^REF$/, VO: /^(VO|VOUT|OUT|O)$/, 'V+': /^(V\+|VS\+|\+VS)$/ },
+    kiliflar: [kilif(K.sekizli, duzen('üretici belgesi', { 1: B('RG'), 2: B('VIN−'), 3: B('VIN+'), 4: B('V−'), 5: B('REF'), 6: B('VO'), 7: B('V+'), 8: B('RG') }))],
+    kaynak: 'Texas Instruments INA128, INA129 veri sayfası (SBOS051), "Pin Functions": 1 ve 8 = RG, 2 = VIN−, 3 = VIN+, 4 = V−, 5 = REF, 6 = VO, 7 = V+.',
+  },
+  {
+    ad: 'PCM1808 ses çeviricisi', standart: true, ortak: true, desen: /(^|[^A-Z0-9])PCM1808/i,
+    adlar: { VREF: /^VREF$/, AGND: /^AGND$/, VCC: /^VCC$/, VDD: /^VDD$/, DGND: /^DGND$/, SCKI: /^SCKI$/, LRCK: /^LRCK$/, BCK: /^BCK$/, DOUT: /^DOUT$/, MD0: /^MD0$/, MD1: /^MD1$/, FMT: /^FMT$/, VINL: /^VINL$/, VINR: /^VINR$/ },
+    kiliflar: [kilif(K.ondortlu, duzen('üretici belgesi', { 1: B('VREF'), 2: B('AGND'), 3: B('VCC'), 4: B('VDD'), 5: B('DGND'), 6: B('SCKI'), 7: B('LRCK'), 8: B('BCK'), 9: B('DOUT'), 10: B('MD0'), 11: B('MD1'), 12: B('FMT'), 13: B('VINL'), 14: B('VINR') }))],
+    kaynak: 'Texas Instruments PCM1808 veri sayfası (SLES177B), "Pin Configuration and Functions", 14 bacaklı TSSOP.',
+  },
+  {
+    ad: 'USBLC6-2SC6 USB koruma dizisi', standart: true, ortak: false, desen: /USBLC6-2SC6/i,
+    adlar: { 'I/O1': /^I\/?O_?1$/, GND: /^(GND|VN)$/, 'I/O2': /^I\/?O_?2$/, VBUS: /^(VBUS|VP|VCC)$/ },
+    kiliflar: [kilif(K.sot236, duzen('üretici belgesi', { 1: B('I/O1'), 2: B('GND'), 3: B('I/O2'), 4: B('I/O2'), 5: B('VBUS'), 6: B('I/O1') }))],
+    kaynak: 'STMicroelectronics USBLC6-2 veri sayfası (DS4260 Rev 7), "Functional diagram (top view)": 1 ve 6 = I/O1, 2 = GND, 3 ve 4 = I/O2, 5 = VBUS.',
+  },
+  {
+    ad: 'USBLC6-4SC6 USB koruma dizisi', standart: true, ortak: false, desen: /USBLC6-4SC6/i,
+    adlar: { 'I/O1': /^I\/?O_?1$/, GND: /^(GND|VN)$/, 'I/O2': /^I\/?O_?2$/, 'I/O3': /^I\/?O_?3$/, VBUS: /^(VBUS|VP|VCC)$/, 'I/O4': /^I\/?O_?4$/ },
+    kiliflar: [kilif(K.sot236, duzen('üretici belgesi', { 1: B('I/O1'), 2: B('GND'), 3: B('I/O2'), 4: B('I/O3'), 5: B('VBUS'), 6: B('I/O4') }))],
+    kaynak: 'STMicroelectronics USBLC6-4SC6 veri sayfası, Şekil 1 "Functional Diagram": 1 = I/O1, 2 = GND, 3 = I/O2, 4 = I/O3, 5 = VBUS, 6 = I/O4.',
+  },
+  {
+    ad: 'TPS54202 anahtarlamalı çevirici', standart: true, ortak: false, desen: /(^|[^A-Z0-9])TPS54202H?/i,
+    adlar: { GND: /^GND$/, SW: /^(SW|PH)$/, VIN: /^VIN$/, FB: /^FB$/, EN: /^EN$/, BOOT: /^(BOOT|BST)$/ },
+    kiliflar: [kilif(K.sot236, duzen('üretici belgesi', { 1: B('GND'), 2: B('SW'), 3: B('VIN'), 4: B('FB'), 5: B('EN'), 6: B('BOOT') }))],
+    kaynak: 'Texas Instruments TPS54202 veri sayfası (SLVSD26C), "Pin Functions" (DDC, SOT-23-6): 1 = GND, 2 = SW, 3 = VIN, 4 = FB, 5 = EN, 6 = BOOT.',
+  },
+  {
+    ad: 'TLV755P düşük düşümlü regülatör', standart: true, ortak: false, desen: /(^|[^A-Z0-9])TLV755\d*P?/i,
+    adlar: { IN: /^(IN|VIN|VI)$/, GND: /^GND$/, EN: /^(EN|ENABLE)$/, OUT: /^(OUT|VOUT|VO)$/ },
+    kiliflar: [kilif(K.sot235, duzen('üretici belgesi', { 1: B('IN'), 2: B('GND'), 3: B('EN'), 5: B('OUT') }))],
+    kaynak: 'Texas Instruments TLV755P veri sayfası (SBVS320D), Tablo 4-1 "Pin Functions" (DBV): 1 = IN, 2 = GND, 3 = EN, 4 = boş, 5 = OUT.',
+  },
+  {
+    ad: 'LP2985 düşük düşümlü regülatör', standart: true, ortak: false, desen: /(^|[^A-Z0-9])LP2985/i,
+    adlar: { VIN: /^(VIN|VI|IN)$/, GND: /^GND$/, 'ON/OFF': /^(ON\/OFF|EN|ON|SHDN|ENABLE)$/, BYPASS: /^(BYPASS|BYP|BP|NR)$/, VOUT: /^(VOUT|VO|OUT)$/ },
+    kiliflar: [kilif(K.sot235, duzen('üretici belgesi', { 1: B('VIN'), 2: B('GND'), 3: B('ON/OFF'), 4: B('BYPASS'), 5: B('VOUT') }))],
+    kaynak: 'Texas Instruments LP2985 veri sayfası (SLVS522S), "Pin Functions" (DBV): 1 = VIN, 2 = GND, 3 = ON/OFF, 4 = BYPASS, 5 = VOUT.',
+  },
+  {
+    ad: 'REF50xx gerilim başvurusu', standart: true, ortak: false, desen: /(^|[^A-Z0-9])REF50(10|20|25|30|40|45|50)(A|I)?(ID|IDR|AID|AIDR|IDGK|AIDGK|AIDGKR|IDGKR)?($|[^A-Z0-9])/i,
+    adlar: { VIN: /^(VIN|IN)$/, TEMP: /^TEMP$/, GND: /^GND$/, 'TRIM/NR': /^(TRIM\/NR|TRIM|NR)$/, VOUT: /^(VOUT|OUT)$/ },
+    kiliflar: [kilif(K.sekizli, duzen('üretici belgesi', { 2: B('VIN'), 3: B('TEMP'), 4: B('GND'), 5: B('TRIM/NR'), 6: B('VOUT') }))],
+    kaynak: 'Texas Instruments REF50xx veri sayfası, "Pin Functions": 2 = VIN, 3 = TEMP, 4 = GND, 5 = TRIM/NR, 6 = VOUT; 1, 7 ve 8 bağlanmaz. "E" sınıfı parçaların sırası farklıdır, bu kayda girmez.',
+  },
+  {
+    ad: 'SN74LVC1G17 tampon', standart: true, ortak: false, desen: /(^|[^A-Z0-9])(SN)?74LVC1G17/i,
+    adlar: { A: /^A$/, GND: /^GND$/, Y: /^Y$/, VCC: /^VCC$/ },
+    kiliflar: [kilif(K.sot235, duzen('üretici belgesi', { 2: B('A'), 3: B('GND'), 4: B('Y'), 5: B('VCC') })), kilif(K.sc705, duzen('üretici belgesi', { 2: B('A'), 3: B('GND'), 4: B('Y'), 5: B('VCC') }))],
+    kaynak: 'Texas Instruments SN74LVC1G17 veri sayfası (SCES351), "Pin Functions" (DBV, DCK): 1 = boş, 2 = A, 3 = GND, 4 = Y, 5 = VCC.',
+  },
+  {
+    ad: 'OPA2365 ikili işlemsel yükselteç', sinif: 'islemsel', standart: true, ortak: true, desen: /(^|[^A-Z0-9])OPA2365/i,
+    kiliflar: [kilif(K.sekizli, duzen('üretici belgesi', IKILI_ISLEMSEL))],
+    kaynak: 'Texas Instruments OPA365, OPA2365 veri sayfası (SBOS365G), "Pin Functions: OPA2365".',
+  },
+  {
+    ad: 'AD7685 örneksel–sayısal çevirici', standart: true, ortak: false, desen: /(^|[^A-Z0-9])AD7685/i,
+    adlar: { REF: /^(REF|VREF)$/, VDD: /^VDD$/, 'IN+': /^(IN\+|\+IN)$/, 'IN−': /^(IN[-−]|[-−]IN)$/, GND: /^GND$/, CNV: /^CNV$/, SDO: /^SDO$/, SCK: /^SCK$/, SDI: /^SDI$/, VIO: /^VIO$/ },
+    kiliflar: [kilif(K.msop10, duzen('üretici belgesi', { 1: B('REF'), 2: B('VDD'), 3: B('IN+'), 4: B('IN−'), 5: B('GND'), 6: B('CNV'), 7: B('SDO'), 8: B('SCK'), 9: B('SDI'), 10: B('VIO') }))],
+    kaynak: 'Analog Devices AD7685 veri sayfası, Tablo 7 "Pin Function Descriptions".',
+  },
 ];
+
+/** Görevin okunur adı; bacakları adıyla karşılaştırılan parçalarda belgedeki bacak adı. */
+const rolAdi = (r) => ROL_ADI[r] ?? `"${r}"`;
 
 const PARCA_SAYISI = PARCALAR.length;
 
@@ -5883,8 +6697,10 @@ const sadeAd = (ad) => String(ad ?? '').replace(/~\{([^}]*)\}/g, '$1').replace(/
  * Simgedeki bacağın adından (gerekirse elektriksel türünden) görevini çıkarır. Tanınmazsa null.
  * @param {{ad:string, tur:string}} bacak
  */
-function bacakRolu(bacak, sinif) {
+function bacakRolu(bacak, kayit) {
   const a = sadeAd(bacak.ad);
+  if (kayit.adlar) return Object.keys(kayit.adlar).find((r) => kayit.adlar[r].test(a)) ?? null;
+  const { sinif } = kayit;
   switch (sinif) {
     case 'regulator':
       if (/^(VI|VIN|IN|INPUT)$/.test(a)) return 'giris';
@@ -5927,7 +6743,7 @@ function bacakRolu(bacak, sinif) {
   }
 }
 
-return { ROL_ADI, PARCALAR, PARCA_SAYISI, parcaBul, bacakRolu };
+return { ROL_ADI, PARCALAR, rolAdi, PARCA_SAYISI, parcaBul, bacakRolu };
 })();
 
 // ===== src/parca_sinirlari.mjs
@@ -6530,7 +7346,8 @@ __m["src/kurallar_tasarim.mjs"] = (function () {
 const { bulgu, DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
 const { adindanGerilim } = __m["src/kurallar_elektrik.mjs"];
 const { parcaTuru, kutupluMu, direncOku, degerdenGerilim } = __m["src/parca_tani.mjs"];
-const { parcaBul, bacakRolu, ROL_ADI, PARCA_SAYISI } = __m["src/parca_bilgisi.mjs"];
+const { tasarimDevreKurallari } = __m["src/kurallar_tasarim_devre.mjs"];
+const { parcaBul, bacakRolu, rolAdi, PARCA_SAYISI } = __m["src/parca_bilgisi.mjs"];
 const { tasarimEkKurallari, sinirKaydi } = __m["src/kurallar_tasarim_ek.mjs"];
 
 const vY = (v) => `${String(Math.round(v * 100) / 100).replace('.', ',')} V`;
@@ -6736,6 +7553,8 @@ function tasarimKurallari(b) {
     regulatorGerilimi: (so) => { const k = `${so.deger} ${so.sembol.libId.split(':').pop()}`; return REG.test(k) && !/ADJ|LM317|LM337/i.test(k) ? degerdenGerilim(so.deger) : null; },
   });
 
+  tasarimDevreKurallari({ b, ekle, tur, gerilim, rayMi, toprakMi, gercek, karsiBacak, anotKatot, bilesenler, tumBacaklar, konumu, vY });
+
   // ================================================================ T05: bacak adı ile hat çelişiyor
   const TOPRAK_BACAK = /^(A|D|P|S)?GND\d*$|^VSS[A-Z]?\d*$|^GROUND$/i;
   const BESLEME_BACAK = /^(VCC|VDD|VIN|VBAT|VBUS|AVCC|AVDD|DVDD|VDDIO|VCCIO|VDDA|VS|V\+|3V3|5V|\+5V|\+3V3|3\.3V)\d*$/i;
@@ -6756,8 +7575,8 @@ function tasarimKurallari(b) {
       continue;
     }
     if (BESLEME_BACAK.test(p.ad) && (p.tur === 'power_in' || p.tur === 'power_out') && hv === 0) {
-      // Yalnız eksi beslemeyle çalışan parçada V+ toprağa, V- eksi hatta gider.
-      if (tumBacaklar(p.so).some((q) => q.hat && ((gerilim(q.hat) !== null && gerilim(q.hat) < 0) || (/^(V-|VEE|VNEG)$/i.test(q.ad) && gerilim(q.hat) !== 0)))) continue;
+      // Yalnız eksi beslemeyle çalışan parçada V+ toprağa, V- eksi hatta gider. V- artı bir hattaysa iki besleme ucu yer değiştirmiştir: bildirilir.
+      if (tumBacaklar(p.so).some((q) => q.hat && ((gerilim(q.hat) !== null && gerilim(q.hat) < 0) || (/^(V-|VEE|VNEG)$/i.test(q.ad) && gerilim(q.hat) === null)))) continue;
       // Parçanın toprak bacağı başka bir toprak hattındaysa "VSS" adı artı besleme için kullanılmış demektir.
       if (/^VSS/i.test(p.hat.ad.split('/').pop()) && tumBacaklar(p.so).some((q) => TOPRAK_BACAK.test(q.ad) && q.hat && q.hat !== p.hat && gerilim(q.hat) === 0)) {
         ekle({
@@ -7031,7 +7850,7 @@ function tasarimKurallari(b) {
   // ================================================================ T20: üretici belgesiyle bacak görevi karşılaştırması
   const taninmayan = [];
   let karsilastirilan = 0;
-  const rolYaz = (roller) => roller.map((r) => ROL_ADI[r]).join(' / ');
+  const rolYaz = (roller) => roller.map((r) => rolAdi(r)).join(' / ');
   for (const so of bilesenler) {
     const t = tur(so);
     if (!['entegre', 'bjt', 'mosfet', 'transistor'].includes(t)) continue;
@@ -7042,7 +7861,7 @@ function tasarimKurallari(b) {
       continue;
     }
     const roller = [];
-    for (const p of tumBacaklar(so)) { const rol = bacakRolu(p, es.kayit.sinif); if (rol) roller.push({ p, rol }); }
+    for (const p of tumBacaklar(so)) { const rol = bacakRolu(p, es.kayit); if (rol) roller.push({ p, rol }); }
     if (!roller.length) { denetlenemeyen.push(`${so.ref} (${so.deger}): simgedeki bacak adları tanınmadı; ${es.kayit.ad} belgesiyle bacak sırası karşılaştırılamadı.`); continue; }
     karsilastirilan++;
     const sonuclar = es.duzenler.map((d) => ({ d, farklar: roller.filter(({ p, rol }) => d.bacaklar[p.numara] && !d.bacaklar[p.numara].includes(rol)) }));
@@ -7063,7 +7882,7 @@ function tasarimKurallari(b) {
       ekle({
         kod: 'T20', duzey: DUZEY.HATA, guven: kesin || (herDuzendeYanlis && es.duzenler.length > 1) ? GUVEN.KESIN : GUVEN.MUHTEMEL,
         baslik: 'Bacak sırası üretici belgesiyle uyuşmuyor',
-        neden: `${so.ref} (${so.deger}, kılıf ${es.kilifAdi}): simgede ${f.p.numara} numaralı bacak "${hatGorunenAd(f.p.ad) || '?'}" yani ${ROL_ADI[f.rol]} olarak tanımlı; üretici belgesinde ${f.p.numara} numaralı bacak ${rolYaz(yakin.d.bacaklar[f.p.numara])}. `
+        neden: `${so.ref} (${so.deger}, kılıf ${es.kilifAdi}): simgede ${f.p.numara} numaralı bacak "${hatGorunenAd(f.p.ad) || '?'}" yani ${rolAdi(f.rol)} olarak tanımlı; üretici belgesinde ${f.p.numara} numaralı bacak ${rolYaz(yakin.d.bacaklar[f.p.numara])}. `
           + `Belgedeki sıra — ${siralar}. Bu simgeyle kart yapılırsa parça yanlış bağlanır.`,
         duzeltme: 'Simgedeki bacak numaralarını üretici belgesindeki kılıf çizimine göre düzeltin ya da doğru simgeyi seçin. Elinizdeki parça başka bir üreticinin ise önce onun belgesine bakın.',
         nerede: konumu(f.p), konum: `${sayfaAdi(so.ornek)} · ${bacakAdi(f.p)}`, parca: so.ref,
@@ -7097,7 +7916,7 @@ const { gucKurallari } = __m["src/kurallar_guc.mjs"];
 const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.1.1';
+const SURUM = '2.2.0';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
@@ -7166,7 +7985,7 @@ function denetle(dosyalar, secenek = {}) {
     if (kart) {
       sonuc.kart = kart;
       ilerleme('Kart kuralları denetleniyor');
-      const ks = kartKurallari(kart, proje.pro, { dolguVarsay: !!kaynak, cevrilmis: !!kaynak });
+      const ks = kartKurallari(kart, proje.pro, { dolguVarsay: !!kaynak, cevrilmis: !!kaynak, dru: proje.dru?.metin ?? null });
       sonuc.kartSonuc = ks;
       sonuc.bulgular.push(...ks.bulgular);
       for (const k of ks.kapsam) sonuc.kapsam.push(k);
@@ -12209,7 +13028,7 @@ __m["src/arayuz/yukle.mjs"] = (function () {
 const { zipAc, zipAdlari } = __m["src/arayuz/zip.mjs"];
 const { bicimOnerisi, BASKA_BICIM } = __m["src/cevir/cevir.mjs"];
 
-const KICAD_UZANTI = /\.kicad_(sch|pcb|pro)$/i;
+const KICAD_UZANTI = /\.kicad_(sch|pcb|pro|dru)$/i;
 const RESIM_UZANTI = /\.(png|jpe?g|gif|bmp|webp|pdf|svg|heic)$/i;
 const ZIP_UZANTI = /\.zip$/i;
 /** Uzantısından başka bir tasarım programına ait olduğu belli olan dosyalar (.json, .txt gibi genel uzantılar sayılmaz). */
@@ -12304,20 +13123,26 @@ return { projeleriAyir, dosyalariOku };
 // ===== src/arayuz/rapor.mjs
 __m["src/arayuz/rapor.mjs"] = (function () {
 // Düz metin denetim raporu: kopyalanabilir, yazdırılabilir, başka birine iletilebilir.
-const { DUZEY_ADI, GUVEN_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
+const { DUZEY_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
 
 const GRUP_ADI = { elektrik: 'Şema çizimi', tasarim: 'Devre bilgisi', kart: 'Kart', uyum: 'Şema ile kart uyumu' };
 /** Bulgunun güven düzeyinin neye dayandığı. */
 function guvenAciklamasi(b) {
   if (b.guven === 'kesin') {
-    return b.grup === 'tasarim'
-      ? 'Dosyada yazan bilgi (bacak numarası, değer, bağlantı) doğrudan karşılaştırıldı; tahmin içermez.'
-      : 'Dosyadaki bağlantılardan ve ölçülerden doğrudan hesaplandı; tahmin içermez.';
+    const nereden = b.grup === 'tasarim' ? 'Dosyada yazan bilgi (bacak numarası, değer, bağlantı) doğrudan karşılaştırıldı.' : 'Dosyadaki bağlantılardan ve ölçülerden doğrudan hesaplandı.';
+    return b.duzey === 'hata' ? nereden : `${nereden} Devrenizde gerçekten sorun çıkarıp çıkarmayacağı kullanım yerine ve üreticiye bağlıdır.`;
   }
   return b.grup === 'tasarim'
     ? 'Parça türü ve gerilimler adlardan çıkarıldı. Devrenin amacına göre yanlış alarm olabilir; elle doğrulayın.'
-    : 'Dosyada görülen durum kesin, hata olup olmadığı ise devrenin amacına bağlı. Bilerek yapıldıysa yok sayın.';
+    : 'Dosyada görülen durum kesin, hata olup olmadığı ise devrenin amacına ya da değerlendirilemeyen bir ayara bağlı. Bilerek yapıldıysa yok sayın.';
 }
+/** İki ayrı soru: gördüğümüz şey ne kadar kesin, bunun bir sorun olduğu ne kadar kesin? */
+function guvenDerecesi(b) {
+  return { olcu: b.guven === 'kesin' || b.grup !== 'tasarim' ? 'kesin' : 'muhtemel', sorun: b.guven === 'kesin' && b.duzey === 'hata' ? 'kesin' : 'muhtemel' };
+}
+const guvenSatiri = (b) => { const g = guvenDerecesi(b); return `Ölçü: ${g.olcu}. Sorun olduğu: ${g.sorun}.`; };
+/** Listede ve başlıkta görünen kısa etiket. */
+const guvenEtiketi = (b) => { const g = guvenDerecesi(b); return g.sorun === 'kesin' ? 'Kesin' : b.guven === 'kesin' ? 'Ölçü kesin' : 'Muhtemel'; };
 /** Açıklama satırının başlığı: uyarı ve öneri "hata" diye adlandırılmaz. */
 const nedenBasligi = (b) => (b.duzey === 'hata' ? 'Neden hata' : 'Sorun ne');
 /** Listede ve raporda aynı başlık altında toplanan bulguların anahtarı. */
@@ -12370,7 +13195,7 @@ function metinRapor(sonuc, secenek = {}) {
   for (const liste of obekler.values()) {
     const ilk = liste[0];
     s.push('-'.repeat(72));
-    s.push(`[${DUZEY_ADI[ilk.duzey].toUpperCase()} / ${GUVEN_ADI[ilk.guven]}] ${ilk.baslik}${liste.length > 1 ? ` (${liste.length} yerde)` : ''}`);
+    s.push(`[${DUZEY_ADI[ilk.duzey].toUpperCase()} / ${guvenEtiketi(ilk)}] ${ilk.baslik}${liste.length > 1 ? ` (${liste.length} yerde)` : ''}`);
     s.push(`Tür: ${GRUP_ADI[ilk.grup] ?? ilk.grup}   Kural: ${ilk.kod}`);
     for (const b of liste.slice(0, enCok)) {
       no++;
@@ -12380,7 +13205,7 @@ function metinRapor(sonuc, secenek = {}) {
       if (b.kaynak) s.push(`   Dayanak: ${b.kaynak}`);
     }
     if (liste.length > enCok) { no += liste.length - enCok; s.push('', `   … aynı türden ${liste.length - enCok} bulgu daha var (programda tek tek görülebilir).`); }
-    s.push(`   Ne kadar emin: ${GUVEN_ADI[ilk.guven]}. ${guvenAciklamasi(ilk)}`);
+    s.push(`   Ne kadar emin: ${guvenSatiri(ilk)} ${guvenAciklamasi(ilk)}`);
   }
   if (!sonuc.bulgular.length) s.push('Bulgu yok.');
   for (const t of sonuc.tablolar ?? []) {
@@ -12396,7 +13221,7 @@ function metinRapor(sonuc, secenek = {}) {
   return s.join('\n') + '\n';
 }
 
-return { GRUP_ADI, guvenAciklamasi, nedenBasligi, obekAnahtari, yerMetni, karar, GUVENCE_NOTU, metinRapor };
+return { GRUP_ADI, guvenAciklamasi, guvenDerecesi, guvenSatiri, guvenEtiketi, nedenBasligi, obekAnahtari, yerMetni, karar, GUVENCE_NOTU, metinRapor };
 })();
 
 // ===== src/arayuz/cizim.mjs
@@ -12836,10 +13661,10 @@ return { kabukVar, KabukDosyasi, kabuktanKlasor, kabukKaydi, kabuktaKopyala, kab
 __m["src/arayuz/ana.mjs"] = (function () {
 // Arayüz: proje yükleme, denetim, bulgu listesi, ayrıntı, çizim ve rapor.
 const { denetle, SURUM } = __m["src/denetle.mjs"];
-const { DUZEY_ADI, GUVEN_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
+const { DUZEY_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
 const { IB_MM } = __m["src/sema_oku.mjs"];
 const { dosyalariOku, projeleriAyir } = __m["src/arayuz/yukle.mjs"];
-const { metinRapor, karar, yerMetni, obekAnahtari, guvenAciklamasi, nedenBasligi, GRUP_ADI, GUVENCE_NOTU } = __m["src/arayuz/rapor.mjs"];
+const { metinRapor, karar, yerMetni, obekAnahtari, guvenAciklamasi, guvenSatiri, guvenEtiketi, nedenBasligi, GRUP_ADI, GUVENCE_NOTU } = __m["src/arayuz/rapor.mjs"];
 const { Cizim, semaSahnesi, kartSahnesi } = __m["src/arayuz/cizim.mjs"];
 const { kabukVar, kabuktanKlasor, kabukKaydi, kabuktaKopyala, kabuktaYazdir, kabugaBaglan, kabugaHazir, guncellemeyiDenetle, yeniSurumeGec, yeniUygulamayiIndir } = __m["src/arayuz/kabuk.mjs"];
 const { projeleriCevir } = __m["src/cevir/cevir.mjs"];
@@ -12963,7 +13788,7 @@ async function listeyiAc(liste) {
     perde('');
     const yalnizResim = resim.length > 0 && !hatalar.length && !oneriler.length && !atlanan.length;
     ileti(yalnizResim ? 'Resimden denetim yapılamıyor: bağlantılar resimde güvenilir biçimde okunamaz. Devrenin proje dosyasını seçin.' : 'Seçilenler arasında denetlenebilecek proje bulunamadı.', 'hata', [...(durum.ornekMi ? ['Aşağıda görünen sonuç programın kendi örnek projesine aittir, seçtiğiniz dosyalara değil.'] : []), ...hatalar, ...atlanan, ...oneriler,
-      'Okunan dosyalar: KiCad (.kicad_sch, .kicad_pcb, .kicad_pro), Altium (.SchDoc, .PcbDoc, .PrjPcb), Eagle / Fusion (.sch, .brd), EasyEDA (.json, .epro), IPC-2581 (.xml, .cvg) ve bağlantı listesi (.net, .asc …).', ...(yalnizResim ? [] : resimNotu)]);
+      'Okunan dosyalar: KiCad (.kicad_sch, .kicad_pcb, .kicad_pro, .kicad_dru), Altium (.SchDoc, .PcbDoc, .PrjPcb), Eagle / Fusion (.sch, .brd), EasyEDA (.json, .epro), IPC-2581 (.xml, .cvg) ve bağlantı listesi (.net, .asc …).', ...(yalnizResim ? [] : resimNotu)]);
   } catch (e) {
     perde('');
     ileti('Dosyalar okunamadı.', 'hata', [String(e.message ?? e)]);
@@ -13066,7 +13891,7 @@ function listeCiz() {
         el('span', { class: 'rozet', 'data-duzey': ilk.duzey }, DUZEY_ADI[ilk.duzey]),
         el('h3', {}, ilk.baslik),
         el('span', { class: 'obek-say', title: 'Bu türden bulgu sayısı' }, String(l.length))),
-      el('p', { class: 'obek-alt' }, `${GRUP_ADI[ilk.grup] ?? ilk.grup}, ${GUVEN_ADI[ilk.guven].toLocaleLowerCase('tr')}`),
+      el('p', { class: 'obek-alt' }, `${GRUP_ADI[ilk.grup] ?? ilk.grup}, ${guvenEtiketi(ilk).toLocaleLowerCase('tr')}`),
       el('ul', { class: 'satirlar' }, satirlar)));
   }
   if (!dugumler.length) {
@@ -13139,14 +13964,14 @@ function ayrintiCiz() {
   kutu.replaceChildren(
     el('div', { class: 'ayrinti-bas' },
       el('span', { class: 'rozet buyuk', 'data-duzey': b.duzey }, DUZEY_ADI[b.duzey]),
-      el('span', { class: 'rozet buyuk cizgili' }, GUVEN_ADI[b.guven]),
+      el('span', { class: 'rozet buyuk cizgili' }, guvenEtiketi(b)),
       el('span', { class: 'kod' }, 'Kural ' + b.kod)),
     el('h2', { id: 'ayrinti-baslik', tabindex: '-1' }, b.baslik),
     el('dl', { class: 'yanitlar' },
       el('dt', {}, 'Nerede'), el('dd', {}, yerMetni(b) || 'Proje geneli', yer ? el('button', { type: 'button', class: 'dugme ince', onclick: () => gorunumAyarla(yer.gorunum, yer) }, 'Çizimde göster') : null),
       el('dt', {}, nedenBasligi(b)), el('dd', {}, b.neden),
       el('dt', {}, 'Nasıl düzeltilir'), el('dd', {}, b.duzeltme),
-      el('dt', {}, 'Ne kadar emin'), el('dd', {}, el('strong', {}, GUVEN_ADI[b.guven] + '. '), guvenAciklamasi(b)),
+      el('dt', {}, 'Ne kadar emin'), el('dd', {}, el('strong', {}, guvenSatiri(b) + ' '), guvenAciklamasi(b)),
       b.kaynak ? [el('dt', {}, 'Dayanak'), el('dd', { class: 'dayanak' }, b.kaynak)] : null));
 }
 function sec(no, kaydir = true) {
@@ -13210,12 +14035,12 @@ function yazdirCiz() {
     const ilk = l[0], bas = no;
     no += l.length;
     parcalar.push(el('section', { class: 'y-obek' },
-      el('h2', {}, el('span', { class: 'y-duzey' }, `${DUZEY_ADI[ilk.duzey]}, ${GUVEN_ADI[ilk.guven].toLocaleLowerCase('tr')}`), ' ', ilk.baslik, l.length > 1 ? ` (${l.length} yerde)` : ''),
+      el('h2', {}, el('span', { class: 'y-duzey' }, `${DUZEY_ADI[ilk.duzey]}, ${guvenEtiketi(ilk).toLocaleLowerCase('tr')}`), ' ', ilk.baslik, l.length > 1 ? ` (${l.length} yerde)` : ''),
       el('table', { class: 'y-tablo' },
         el('thead', {}, el('tr', {}, ...['No', 'Nerede', nedenBasligi(ilk), 'Nasıl düzeltilir'].map((t) => el('th', { scope: 'col' }, t)))),
         el('tbody', {}, ...l.slice(0, enCok).map((b, i) => el('tr', {}, el('td', {}, String(bas + i + 1)), el('td', {}, yerMetni(b) || 'Proje geneli'), el('td', {}, b.neden), el('td', {}, b.duzeltme))))),
       l.length > enCok ? el('p', {}, `Aynı türden ${l.length - enCok} bulgu daha var; programda tek tek görülebilir.`) : null,
-      el('p', { class: 'y-not' }, `Ne kadar emin: ${GUVEN_ADI[ilk.guven]}. ${guvenAciklamasi(ilk)}${ilk.kaynak ? ` Dayanak: ${ilk.kaynak}` : ''} (Kural ${ilk.kod})`)));
+      el('p', { class: 'y-not' }, `Ne kadar emin: ${guvenSatiri(ilk)} ${guvenAciklamasi(ilk)}${ilk.kaynak ? ` Dayanak: ${ilk.kaynak}` : ''} (Kural ${ilk.kod})`)));
   }
   for (const t of s.tablolar) parcalar.push(el('section', { class: 'y-obek' }, el('h2', {}, t.ad), el('table', {}, el('thead', {}, el('tr', {}, ...t.basliklar.map((b) => el('th', { scope: 'col' }, b)))), el('tbody', {}, ...t.satirlar.map((r) => el('tr', {}, ...r.map((h) => el('td', {}, h)))))), el('p', { class: 'y-not' }, `${t.aciklama} Dayanak: ${t.kaynak}`)));
   const liste = (baslik, l, bos) => el('section', { class: 'y-obek' }, el('h2', {}, baslik), l?.length ? el('ul', {}, ...l.map((t) => el('li', {}, t))) : el('p', {}, bos));
