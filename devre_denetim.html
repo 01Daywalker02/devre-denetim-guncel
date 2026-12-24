@@ -3750,6 +3750,7 @@ function lehimKoprusuMu(k) {
 function kartEkKurallari(c) {
   dolguAcikligi(c);
   cizimBirlestirmesi(c);
+  hatsizUcBirlesmesi(c);
   kapaliKopruler(c);
   icHalkalar(c);
   kenarCizgisi(c);
@@ -3948,6 +3949,50 @@ function dolguAcikligi(c) {
   }
 }
 
+// ================================================================ kılıf içindeki hatsız bakır, hatlı bir ucu hatsız uçlarla birleştiriyor
+/** Köprü ve hat bağı parçaları uçlarını bilerek birleştirir. */
+const bilerekBirlestirir = (kilif) => kilif.hatBagiObekleri.length > 0 || /jumper|net_?tie|bridge|kopru/i.test(kilif.ad) || /^(JP|SJ|NT|J?MP)\d/i.test(kilif.ref);
+
+/**
+ * Birbirine değen hatsız çizimler tek bakır sayılır. Bu bakır hem hatlı bir uca hem hatta bağlı olmayan, başka numaralı bir uca
+ * değiyorsa o uç kartta hatta bağlanır; şemada böyle bir bağ yoktur. İki ayrı hattın birleşmesi K44 ve K45'in işidir.
+ */
+function hatsizUcBirlesmesi(c) {
+  const gorulen = new Set(), birlesen = []; // { kilif, hat, bos: Set<uç numarası>, x, y, katman }
+  for (const ilk of c.hatsizKomsular.keys()) {
+    if (gorulen.has(ilk)) continue;
+    const uclar = new Set(), sira = [ilk];
+    gorulen.add(ilk);
+    for (const cizim of sira) {
+      const komsu = c.hatsizKomsular.get(cizim);
+      for (const u of komsu.uclar) uclar.add(u);
+      for (const q of komsu.cizimler) if (!gorulen.has(q)) { gorulen.add(q); sira.push(q); }
+    }
+    const kilif = ilk.kilif;
+    if (bilerekBirlestirir(kilif) || c.kopruler.some((q) => q.kilif === kilif)) continue;
+    const bosMu = (u) => !u.hat || bosHatMi(u.hat);
+    const hatli = [...uclar].filter((u) => !bosMu(u)), hatlar = new Set(hatli.map((u) => u.hat));
+    if (hatlar.size !== 1) continue;
+    const numaralar = new Set(hatli.map((u) => u.numara));
+    const bos = [...uclar].filter((u) => bosMu(u) && u.numara !== '' && !numaralar.has(u.numara)).map((u) => u.numara);
+    if (!bos.length) continue;
+    const e = birlesen.find((q) => q.kilif === kilif && q.hat === hatli[0].hat);
+    if (e) { for (const n of bos) e.bos.add(n); continue; }
+    const [x, y] = sekilMerkezi(ilk.sekiller[0]);
+    birlesen.push({ kilif, hat: hatli[0].hat, bos: new Set(bos), x, y, katman: ilk.katman });
+  }
+  c.ham.hatsizUcBirlesen = birlesen.length;
+  if (!birlesen.length) return;
+  const [v] = birlesen;
+  c.ekle({
+    kod: 'K58', duzey: DUZEY.ONERI, guven: GUVEN.MUHTEMEL, kicad: 'shorting_items',
+    baslik: 'Kılıfın içindeki bakır, boş uçları bir hatta bağlıyor',
+    neden: `${birlesen.slice(0, 8).map((q) => `${q.kilif.ref || q.kilif.ad.split(':').pop()} (${hatAdi(q.hat)} ↔ boş uç ${[...q.bos].slice(0, 6).join(', ')})`).join('; ')}${birlesen.length > 8 ? ` ve ${birlesen.length - 8} yer daha` : ''}: kılıfın içine çizilmiş bakır, şemada hiçbir hatta bağlı olmayan bu uçları hatta bağlıyor. Şemada böyle bir bağ görünmez. Uç gerçekten boşsa zararı olmaz; uç bir çıkışsa ya da bağlanmaması gerekiyorsa parça zarar görebilir.`,
+    duzeltme: 'Parçanın üretici belgesinde bu uçların o hatta bağlanabileceğini denetleyin. Bağlanabiliyorsa uçları şemada da o hatta bağlayın; bağlanamıyorsa kılıftaki bakır çizimi düzeltin.',
+    nerede: c.yer(v.x, v.y, v.katman), konum: `Kart · ${v.kilif.ref || v.kilif.ad}`, isaretler: isaretle(birlesen),
+  });
+}
+
 // ================================================================ hatsız bakır çizim iki farklı hattı birleştiriyor
 function cizimBirlestirmesi(c) {
   c.ham.cizimBirlesen = 0;
@@ -3972,7 +4017,7 @@ function cizimBirlestirmesi(c) {
         continue;
       }
       // Köprü ve hat bağı parçaları hatları bilerek birleştirir; öbür kılıflarda (baskı bobini, anten …) topluca bir öneri yazılır.
-      if (!kilif.hatBagiObekleri.length && !/jumper|net_?tie|bridge|kopru/i.test(kilif.ad) && !/^(JP|SJ|NT|J?MP)\d/i.test(kilif.ref)) kilifta.set(kilif, { hatlar: l, x, y, katman: cizim.katman });
+      if (!bilerekBirlestirir(kilif)) kilifta.set(kilif, { hatlar: l, x, y, katman: cizim.katman });
       continue;
     }
     c.ekle({
@@ -4905,14 +4950,21 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false, dru 
   }
   // Hatsız bakır çizim (çoğunlukla kılıf içinde): değdiği, aynı hattaki öğeleri birbirine bağlar.
   const hatsizGruplar = new Map(); // hatsız çizim -> Map<değdiği hat, o hattın ilk öğesinin numarası>
+  const hatsizKomsular = new Map(); // kılıf içindeki hatsız çizim -> { uclar: değdiği kendi uçları, cizimler: değdiği hatsız çizimler }
   {
     for (const o of cizimOgeleri) {
       if (o.hat !== '') continue;
       let m = hatsizGruplar.get(o.kimlik);
       if (!m) { m = new Map(); hatsizGruplar.set(o.kimlik, m); }
+      let komsu = o.kimlik.kilif ? hatsizKomsular.get(o.kimlik) : null;
+      if (o.kimlik.kilif && !komsu) hatsizKomsular.set(o.kimlik, komsu = { uclar: new Set(), cizimler: new Set() });
       for (const p of izgaralar.get(o.katman).yakin(o.kutu, TOL)) {
-        if (p === o || !p.sekil || p.hat === '' || p.tip === 'cizim') continue;
-        if (sekilAciklik(o.sekil, p.sekil) > TOL) continue;
+        if (p === o || !p.sekil) continue;
+        const kendi = komsu && p.kimlik.kilif === o.kimlik.kilif && (p.tip === 'uc' || (p.tip === 'cizim' && p.hat === '' && p.kimlik !== o.kimlik));
+        const hatli = p.hat !== '' && p.tip !== 'cizim';
+        if ((!kendi && !hatli) || sekilAciklik(o.sekil, p.sekil) > TOL) continue;
+        if (kendi) (p.tip === 'uc' ? komsu.uclar : komsu.cizimler).add(p.kimlik);
+        if (!hatli) continue;
         p.bagli = true;
         const ilk = m.get(p.hat);
         if (ilk === undefined) m.set(p.hat, p.id); else bir(ilk, p.id);
@@ -5155,7 +5207,9 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false, dru 
 
   const ihlaller = new Map();     // "hatA\0hatB\0tür" -> en kötü örnek + sayım
   const ihlalEkle = (tur, o, p, d, kural, dayanak = null) => {
-    const k = [o.hat, p.hat].sort().join('\u0000') + '\u0000' + tur;
+    // Parçanın kendi uçları arasındaki dar boşluk ayrı tutulur: yoksa aynı iki hattın iz, geçiş ya da başka parçadaki ihlalini örter.
+    const kendiUclari = tur === 'aciklik' && o.tip === 'uc' && p.tip === 'uc' && o.kimlik.kilif === p.kimlik.kilif;
+    const k = [o.hat, p.hat].sort().join('\u0000') + '\u0000' + tur + (kendiUclari ? '\u0000kendi' : '');
     const [ax, ay] = sekilMerkezi(o.sekil ?? o.delikSekil), [bx, by] = sekilMerkezi(p.sekil ?? p.delikSekil);
     const onceki = ihlaller.get(k);
     if (!onceki) ihlaller.set(k, { tur, a: o, b: p, en: d, adet: 1, x: (ax + bx) / 2, y: (ay + by) / 2, katman: o.katman, kural, dayanak });
@@ -5470,7 +5524,7 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false, dru 
 
   // ------------------------------------------------------------ dolgu açıklığı, yerleşim, boşta bakır, kenar çizgisi, yasak bölge
   kartEkKurallari({
-    kart, ayar, ekle, yer, ham, ogeler, izgaralar, dolgular, delikler, bul, bakirVar, yerelAciklik, dolgusuzBolge, ozelUygula, enBuyukOzel: ozelKural?.enBuyuk ?? 0, kuralGuveni, kuralNotu, hatObekleri, hatsizGruplar, kapsam, kopruler, cevrilmis, icHalka, bosHalkaMi,
+    kart, ayar, ekle, yer, ham, ogeler, izgaralar, dolgular, delikler, bul, bakirVar, yerelAciklik, dolgusuzBolge, ozelUygula, enBuyukOzel: ozelKural?.enBuyuk ?? 0, kuralGuveni, kuralNotu, hatObekleri, hatsizGruplar, hatsizKomsular, kapsam, kopruler, cevrilmis, icHalka, bosHalkaMi,
     sinif: (hat) => hatSinifi(ayar, hat, sinifOnbellek), ucSekli, mmY, KATMAN_ADI, KATMAN_YER,
     sabit: { TOL, EPS, KAYAN: PAY, DEGME },
   });
@@ -7916,7 +7970,7 @@ const { gucKurallari } = __m["src/kurallar_guc.mjs"];
 const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.2.0';
+const SURUM = '2.2.1';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
