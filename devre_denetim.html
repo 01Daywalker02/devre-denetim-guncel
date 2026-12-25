@@ -275,7 +275,7 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
     <summary>Kullanılan kaynaklar ve lisansları</summary>
     <ul>
       <li>Parça bacak bilgisinin bir bölümü KiCad resmî simge kitaplığından alınmıştır (gitlab.com/kicad/libraries/kicad-symbols, 6 Aralık 2026 tarihli durum). Hazırlayanlar: KiCad kitaplık gönüllüleri. Lisansı: Creative Commons Atıf-AynıLisanslaPaylaş 4.0 Uluslararası (creativecommons.org/licenses/by-sa/4.0/deed.tr); KiCad'in ek istisnasıyla.</li>
-      <li>Yapılan değişiklik: çizimler, genel simgeler, üçten az ve 256'dan çok bacaklı parçalar çıkarıldı; bacak numarası, adı, türü ve kılıf bilgisi tek tabloda sıkıştırıldı. Bu tablo aynı lisansla paylaşılır; isteyen alıp kullanabilir. Kitaplık hiçbir güvence verilmeden sunulur.</li>
+      <li>Yapılan değişiklik: çizimler, genel simgeler, üçten az ve 256'dan çok bacaklı parçalar çıkarıldı; bacak numarası, adı, türü ve kılıf bilgisi tek tabloda sıkıştırıldı. Program tabloyu okurken TMUX1208 parçasının bir bacağını üretici belgesine göre düzeltir. Bu tablo aynı lisansla paylaşılır; isteyen alıp kullanabilir. Kitaplık hiçbir güvence verilmeden sunulur.</li>
       <li>Transistörlerin türü (NPN, PNP, N kanal, P kanal) KiCad 10.0.9 simge kitaplığındaki açıklamalardan, aynı lisansla alınmıştır.</li>
       <li>KiCad ekibi bu programı hazırlamamış ve onaylamamıştır.</li>
     </ul>
@@ -345,7 +345,25 @@ function kitaplikKur(metin) {
     const a = taban.slice(0, ON_EK_BOYU).toUpperCase(), l = dizin.get(a);
     if (l) l.push(kayit); else dizin.set(a, [kayit]);
   }
-  return { baslik, dizin, duzenMetni: duzenler.split('\n'), duzenler: new Map(), sonuclar: new Map() };
+  const kitaplik = { baslik, dizin, duzenMetni: duzenler.split('\n'), duzenler: new Map(), sonuclar: new Map() };
+  duzeltmeleriUygula(kitaplik);
+  return kitaplik;
+}
+
+/** Üretici belgesiyle çeliştiği görülen kitaplık kayıtları: parça adı → { bacak: doğru ad ve tür }. */
+const KITAPLIK_DUZELTMELERI = {
+  // Texas Instruments TMUX1208 veri sayfası, "Pin Functions": PW'de 3, RSV'de 1 bağlanmaz; kitaplık ikisine de VSS diyor.
+  TMUX1208PW: { 3: { ad: 'NC', tur: 'no_connect' } },
+  TMUX1208RSV: { 1: { ad: 'NC', tur: 'no_connect' } },
+};
+/** Düzeltilen parçaya kendi bacak düzeni verilir; aynı düzeni paylaşan öbür parçalar değişmez. */
+function duzeltmeleriUygula(kitaplik) {
+  for (const [ad, bacaklar] of Object.entries(KITAPLIK_DUZELTMELERI)) {
+    const kayit = (kitaplik.dizin.get(ad.slice(0, ON_EK_BOYU)) ?? []).find((k) => k.ad === ad);
+    if (!kayit) continue;
+    kitaplik.duzenler.set(ad, new Map([...duzeniAl(kitaplik, kayit.duzen), ...Object.entries(bacaklar)]));
+    kayit.duzen = ad;
+  }
 }
 
 /** Bacak düzeni, ilk gerektiğinde çözülür. @returns {Map<string, KitBacak>} */
@@ -378,13 +396,22 @@ const SIPARIS_EKI = /^(?:[A-Z][A-Z0-9]{0,7}|-[A-Z][A-Z0-9]{0,5}|[-.,+#](?:[A-Z0-
  * transistör kazanç öbeği. Bunun dışındaki ek (MCP1416R'nin R'si, WS2812B-2020'nin 2020'si) başka bir sırayı gösterebilir.
  */
 const ZARARSIZ_EK = /^(?:-?TR|-?TRPBF|-?PBF|#PBF|#TRPBF|,\d{3}|-7(?:-F)?|-13(?:-F)?|-TP|[ABC]?LT[13]G|T[13]G|[ABC]?-?(?:16|25|40)(?:LT[13]G|,\d{3})?|(?:DBV|DCK|DDC|DGK|DGS|DRL|DSG|DRV|PW|DW|DDA|RGT|RTE|RSE)[RT](?:G4|Q1)?)$/i;
+/** Adı kılıf koduyla biten kayıtta ardından gelen R ya da T yalnız makara boyudur (SN74LVC1G14DBV + R). */
+const TEXAS_KILIFLI = /\d[A-Z]{0,3}(?:DBV|DBZ|DCK|DCN|DCT|DCU|DDA|DDC|DGK|DGS|DRC|DRL|DRV|DSG|DW|PW|PWP|BQA|BQB|RGE|RGT|RGY|RHB|RSE|RSV|RTE|RTW)$/i;
+/** [kayıt adı, ek]: yalnız o ürün ailesinde sipariş işareti olduğu bilinen ekler. */
+const AILE_EKLERI = [
+  [TEXAS_KILIFLI, /^[RT](?:G4|E4|Q1)?$/i],
+  [/^W25Q\d+JV(?:SS|SN|ZP)$/i, /^I[QM]$/i],       // Winbond: sıcaklık sınıfı ve kurşunsuz işareti
+  [/^AT42QT1070-M$/i, /^MHR?$/i], [/^AT42QT1070-S$/i, /^SUR?$/i],   // Microchip: kılıf kodunun devamı (MMH, SSU) ve makara
+];
+const ekZararsiz = (taban, ek) => ZARARSIZ_EK.test(ek) || AILE_EKLERI.some(([t, e]) => t.test(taban) && e.test(ek));
 
 /**
  * Metindeki parça adına uyan kitaplık kayıtları. En güvenilir eşleşme biçimi seçilir; birden çok kayıt dönebilir.
  * @returns {{bicim:'tam'|'ek'|'kisa', guvenli:boolean, kayitlar:Kayit[], uzunlar:Kayit[]} | null} guvenli: eşleşme bulgu yazacak kadar sağlam
  */
 function adaGoreBul(kitaplik, metin) {
-  const t = onEksiz(sadelestir(String(metin ?? '').replace(/\(.*?\)|#.*$/g, '')));
+  const t = onEksiz(sadelestir(String(metin ?? '').replace(/\(.*?\)|#.*$/g, '').trim().replace(KILIF_EKI, '')));
   if (t.length < EN_KISA_AD || t.length > 40 || !/\d/.test(t) || !/[A-Z]/i.test(t)) return null;
   const anahtar = t.toUpperCase();
   if (kitaplik.sonuclar.has(anahtar)) return kitaplik.sonuclar.get(anahtar);
@@ -395,7 +422,7 @@ function adaGoreBul(kitaplik, metin) {
     else if (m) {
       const kalan = t.slice(m[0].length);
       if (!kalan) tam.push(k);
-      else if (SIPARIS_EKI.test(kalan)) { if (m[0].length > ekBoyu) { ek = [k]; ekBoyu = m[0].length; guvenli = ZARARSIZ_EK.test(kalan); } else if (m[0].length === ekBoyu) ek.push(k); }
+      else if (SIPARIS_EKI.test(kalan)) { if (m[0].length > ekBoyu) { ek = [k]; ekBoyu = m[0].length; guvenli = ekZararsiz(k.taban, kalan); } else if (m[0].length === ekBoyu) ek.push(k); }
     } else if (t.length >= EN_KISA_YARIM_AD && k.taban.length > t.length && k.taban.slice(0, t.length).toUpperCase() === anahtar && !(/\d$/.test(t) && /\d/.test(k.taban[t.length]))) kisa.push(k);
   }
   // Tam ad başka kılıfların uzun adlarının da başı olabilir (TPS7A20 → TPS7A20xxxDBV …): kılıfa göre ayıklama için hepsi döner.
@@ -9164,7 +9191,7 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.4.1';
+const SURUM = '2.4.2';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
