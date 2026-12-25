@@ -7109,6 +7109,7 @@ const K = {
   sot236: { ad: 'SOT-23-6', desen: /SOT-?23-?6|TSOT-?23-?6/i },
   sc705: { ad: 'SC-70-5', desen: /SC-?70-?5|SOT-?353/i },
   msop10: { ad: 'MSOP-10', desen: /(MSOP|VSSOP)-?10(?![0-9])/i },
+  qfn24: { ad: '24 uçlu QFN / LFCSP', desen: /QFN|LFCSP|CSP|(^|[^A-Z])RTW([^A-Z]|$)/i },
   sot89: { ad: 'SOT-89', desen: /SOT-?89/i },
   to126: { ad: 'TO-126', desen: /TO-?126|TO-?225|SOT-?32(?![0-9])/i },
   to220bes: { ad: 'TO-220 (5 bacak)', desen: /TO-?220-?5|TO-?220[^0-9]*_?5(?![0-9])|TO-?220F?-5/i },
@@ -7364,6 +7365,20 @@ const PARCALAR = [
     adlar: { REF: /^(REF|VREF)$/, VDD: /^VDD$/, 'IN+': /^(IN\+|\+IN)$/, 'IN−': /^(IN[-−]|[-−]IN)$/, GND: /^GND$/, CNV: /^CNV$/, SDO: /^SDO$/, SCK: /^SCK$/, SDI: /^SDI$/, VIO: /^VIO$/ },
     kiliflar: [kilif(K.msop10, duzen('üretici belgesi', { 1: B('REF'), 2: B('VDD'), 3: B('IN+'), 4: B('IN−'), 5: B('GND'), 6: B('CNV'), 7: B('SDO'), 8: B('SCK'), 9: B('SDI'), 10: B('VIO') }))],
     kaynak: 'Analog Devices AD7685 veri sayfası, Tablo 7 "Pin Function Descriptions".',
+  },
+  {
+    ad: 'ADP5091 enerji toplama yönetimi', standart: true, ortak: true, desen: /(^|[^A-Z0-9])ADP5091/i,      // ADP5092'nin 11. bacağı farklıdır
+    adlar: Object.fromEntries(['REF', 'SETSD', 'SETBK', 'TERM', 'SETPG', 'SETHYST', 'AGND', 'CBP', 'MPPT', 'VIN', 'LLD', 'PGND', 'SW', 'REG_OUT', 'REG_FB', 'SYS', 'BAT', 'BACK_UP', 'PGOOD', 'VID', 'MINOP', 'DIS_SW', 'REG_D1', 'REG_D0'].map((a) => [a, new RegExp(`^${a.replace('_', '')}$`)])),
+    kiliflar: [kilif(K.qfn24, duzen('üretici belgesi', { 1: B('REF'), 2: B('SETSD'), 3: B('SETBK'), 4: B('TERM'), 5: B('SETPG'), 6: B('SETHYST'), 7: B('AGND'), 8: B('CBP'), 9: B('MPPT'), 10: B('VIN'), 11: B('LLD'), 12: B('PGND'), 13: B('SW'), 14: B('REG_OUT'), 15: B('REG_FB'), 16: B('SYS'), 17: B('BAT'), 18: B('BACK_UP'), 19: B('PGOOD'), 20: B('VID'), 21: B('MINOP'), 22: B('DIS_SW'), 23: B('REG_D1'), 24: B('REG_D0') }))],
+    kaynak: 'Analog Devices ADP5091/ADP5092 veri sayfası (Rev. A), Tablo 5 "Pin Function Descriptions"; -1 ve -2 seçenekleri aynı kılıf ve aynı sıradadır.',
+  },
+  {
+    // Belge VAC ile VBUS'un birbirine bağlanmasını ister: 1 ile 24'ün yer değiştirmesi devreyi bozmaz, bu yüzden ikisi de kabul edilir.
+    // PSEL ve PG yalnız D'siz BQ25601'de vardır; simgede görülürse yanlış simge seçilmiştir.
+    ad: 'BQ25601D pil doldurucu', standart: true, ortak: true, desen: /(^|[^A-Z0-9])BQ25601D/i,
+    adlar: { VBUS: /^VBUS$/, VAC: /^VAC$/, 'D+': /^D(\+|P)$/, 'D−': /^D([-−]|M|N)$/, PSEL: /^PSEL$/, PG: /^N?PGB?$/, STAT: /^STAT$/, SCL: /^SCL$/, SDA: /^SDA$/, INT: /^N?INTB?$/, CE: /^N?CEB?$/, TS: /^TS$/, QON: /^N?QONB?$/, BAT: /^BAT\d?$/, SYS: /^SYS\d?$/, GND: /^GND\d?$/, SW: /^SW\d?$/, BTST: /^BTST$/, REGN: /^REGN$/, PMID: /^PMID$/ },
+    kiliflar: [kilif(K.qfn24, duzen('üretici belgesi', { 1: B('VBUS', 'VAC'), 2: B('D+'), 3: B('D−'), 4: B('STAT'), 5: B('SCL'), 6: B('SDA'), 7: B('INT'), 9: B('CE'), 11: B('TS'), 12: B('QON'), 13: B('BAT'), 14: B('BAT'), 15: B('SYS'), 16: B('SYS'), 17: B('GND'), 18: B('GND'), 19: B('SW'), 20: B('SW'), 21: B('BTST'), 22: B('REGN'), 23: B('PMID'), 24: B('VAC', 'VBUS') }))],
+    kaynak: 'Texas Instruments BQ25601D veri sayfası (SLUSDA2B), "Pin Functions" (RTW, 24 bacak).',
   },
 ];
 
@@ -9149,7 +9164,7 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.4.0';
+const SURUM = '2.4.1';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
