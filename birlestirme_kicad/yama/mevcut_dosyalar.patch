@@ -1,0 +1,159 @@
+--- a/src/kurallar_tasarim.mjs
++++ b/src/kurallar_tasarim.mjs
+@@ -6,6 +6,8 @@
+ import { tasarimDevreKurallari } from "./kurallar_tasarim_devre.mjs";
+ import { parcaBul, bacakRolu, rolAdi, PARCA_SAYISI } from "./parca_bilgisi.mjs";
+ import { tasarimEkKurallari, sinirKaydi } from "./kurallar_tasarim_ek.mjs";
++import { kitaplikKurallari } from "./kurallar_kitaplik.mjs";
++import { tarihYaz } from "./kitaplik.mjs";
+ 
+ const vY = (v) => `${String(Math.round(v * 100) / 100).replace('.', ',')} V`;
+ /** Adından tanınan doğrusal regülatör aileleri. */
+@@ -16,8 +18,9 @@
+ 
+ /**
+  * @param {ReturnType<import('./baglanti.mjs').baglantiCikar>} b
++ * @param {object|null} [kitaplik] KiCad kitaplığından çıkarılmış bacak bilgisi (src/kitaplik.mjs); yoksa yalnız üretici belgeleri kullanılır
+  */
+-function tasarimKurallari(b) {
++function tasarimKurallari(b, kitaplik = null) {
+   const bulgular = [];
+   const kapsam = [];
+   const denetlenemeyen = [];
+@@ -505,7 +508,7 @@
+   }
+ 
+   // ================================================================ T20: üretici belgesiyle bacak görevi karşılaştırması
+-  const taninmayan = [];
++  let taninmayan = [];
+   let karsilastirilan = 0;
+   const rolYaz = (roller) => roller.map((r) => rolAdi(r)).join(' / ');
+   for (const so of bilesenler) {
+@@ -547,14 +550,22 @@
+       });
+     }
+   }
++  // Üretici belgesi elimizde olmayan parçalar KiCad'in resmî simge kitaplığıyla karşılaştırılır.
++  const kit = kitaplik ? kitaplikKurallari({
++    b, ekle, gerilim, tumBacaklar, konumu, sembolKonumu, vY,
++    adiylaDenetlenir: (p) => TOPRAK_BACAK.test(p.ad) || (BESLEME_BACAK.test(p.ad) && (p.tur === 'power_in' || p.tur === 'power_out')),
++  }, kitaplik, taninmayan) : null;
++  const belgesiz = taninmayan.length;
++  if (kit) { taninmayan = kit.kalan; denetlenemeyen.push(...kit.notlar); }
+   if (taninmayan.length) {
+     const liste = taninmayan.slice(0, 40).map((so) => `${so.ref} (${so.deger || so.sembol.libId.split(':').pop()})`).join(', ');
+-    denetlenemeyen.push(`Bacak görevleri üretici belgesiyle karşılaştırılamayan parçalar (parça kütüphanesinde yok): ${liste}${taninmayan.length > 40 ? ` … ve ${taninmayan.length - 40} parça daha` : ''}.`);
++    denetlenemeyen.push(`${kit ? 'Bacak sırası karşılaştırılamayan parçalar (parça kütüphanesinde de KiCad kitaplığında da yok)' : 'Bacak görevleri üretici belgesiyle karşılaştırılamayan parçalar (parça kütüphanesinde yok)'}: ${liste}${taninmayan.length > 40 ? ` … ve ${taninmayan.length - 40} parça daha` : ''}.`);
+   }
+-  kapsam.push(`Parça kütüphanesinde ${PARCA_SAYISI} parça ailesi var; bu projede ${karsilastirilan} parçanın bacak sırası üretici belgesiyle karşılaştırıldı, ${taninmayan.length} parça kütüphanede olmadığı için karşılaştırılamadı.`);
++  kapsam.push(`Parça kütüphanesinde ${PARCA_SAYISI} parça ailesi var; bu projede ${karsilastirilan} parçanın bacak sırası üretici belgesiyle karşılaştırıldı, ${belgesiz} parça ${kit ? 'için kütüphanede üretici belgesi yok' : 'kütüphanede olmadığı için karşılaştırılamadı'}.`);
++  if (kit) kapsam.push(`Üretici belgesi kütüphanede olmayan parçalardan ${kit.karsilastirilan} tanesinin bacak sırası KiCad'in resmî simge kitaplığıyla karşılaştırıldı (${kitaplik.baslik.parca.toLocaleString('tr')} parça, ${tarihYaz(kitaplik.baslik.tarih)}).${kit.ayniKaynak ? ` Bunların ${kit.ayniKaynak} tanesi zaten o kitaplığın simgesini kullanıyor: burada uyum, yalnızca simgenin değiştirilmediğini gösterir, kitaplığın doğru olduğunu göstermez.` : ''} Kitaplığı gönüllüler hazırlar; üretici belgesinin yerini tutmaz.`);
+   kapsam.push('Tasarım bilgisi kuralları parça türünü ve gerilimleri simge, değer ve hat ADLARINDAN çıkarır; adlar alışılmışın dışındaysa hata kaçabilir ya da yanlış uyarı çıkabilir.');
+ 
+-  return { bulgular, kapsam, denetlenemeyen };
++  return { bulgular, kapsam, denetlenemeyen, kitaplikEslesen: kit?.eslesen ?? null };
+ }
+ 
+ export { tasarimKurallari };
+--- a/src/denetle.mjs
++++ b/src/denetle.mjs
+@@ -7,9 +7,10 @@
+ import { uyumKurallari } from "./kurallar_uyum.mjs";
+ import { gucKurallari } from "./kurallar_guc.mjs";
+ import { tasarimKurallari } from "./kurallar_tasarim.mjs";
++import { eksikBacakKurallari } from "./kurallar_kitaplik.mjs";
+ import { bulgulariSirala, KOMUT } from "./bulgu.mjs";
+ 
+-const SURUM = '2.2.1';
++const SURUM = '2.3.0';
+ 
+ /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
+ const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
+@@ -34,11 +35,12 @@
+ 
+ /**
+  * @param {Map<string,string>} dosyalar yol -> metin
+- * @param {{kok?: string, ilerleme?: (asama:string)=>void, kaynak?: {ad: string, komut: object, dolguYazmaz: boolean, uyarilar: string[]}}} [secenek]
++ * @param {{kitaplik?: object|null, kok?: string, ilerleme?: (asama:string)=>void, kaynak?: {ad: string, komut: object, dolguYazmaz: boolean, uyarilar: string[]}}} [secenek]
++ *   kitaplik: KiCad kitaplığından çıkarılmış bacak bilgisi (src/kitaplik.mjs, kitaplikAc); verilmezse o karşılaştırma yapılmaz
+  *   kaynak: dosyalar başka bir programın projesinden çevrildiyse o programın özellikleri (src/cevir/cevir.mjs)
+  */
+ function denetle(dosyalar, secenek = {}) {
+-  const ilerleme = secenek.ilerleme ?? (() => {}), kaynak = secenek.kaynak ?? null;
++  const ilerleme = secenek.ilerleme ?? (() => {}), kaynak = secenek.kaynak ?? null, kitaplik = secenek.kitaplik ?? null;
+   const sonuc = {
+     surum: SURUM, kaynak, proje: null, baglanti: null, kart: null, kartSonuc: null, uyumSonuc: null,
+     bulgular: [], kapsam: [], denetlenemeyen: [], eksikler: [], tablolar: [], ozet: null, sure: {},
+@@ -59,7 +61,7 @@
+     ilerleme('Elektriksel kurallar denetleniyor');
+     sonuc.bulgular.push(...elektrikKurallari(b, kaynak ? { cevrilmis: true, ...kaynak.cizim } : {}).filter((f) => !kaynak || !(YALNIZ_KICAD.has(f.kod) || (kaynak.cizim?.susturmaIsareti && SUSTURMA.has(f.kod)))));
+     ilerleme('Tasarım bilgisi kuralları denetleniyor');
+-    const t = tasarimKurallari(b);
++    const t = tasarimKurallari(b, kitaplik);
+     sonuc.bulgular.push(...t.bulgular);
+     sonuc.tasarimSonuc = t;
+     for (const k of t.kapsam) sonuc.kapsam.push(k);
+@@ -91,6 +93,7 @@
+         const us = uyumKurallari(b, kart, ks.ayar.kapali, { cevrilmis: !!kaynak });
+         sonuc.uyumSonuc = us;
+         sonuc.bulgular.push(...us.bulgular);
++        if (sonuc.tasarimSonuc?.kitaplikEslesen) sonuc.bulgular.push(...eksikBacakKurallari(kart, sonuc.tasarimSonuc.kitaplikEslesen, kitaplik));
+       }
+     }
+     sonuc.sure.kart = Date.now() - t1;
+--- a/src/arayuz/ana.mjs
++++ b/src/arayuz/ana.mjs
+@@ -1,5 +1,6 @@
+ // Arayüz: proje yükleme, denetim, bulgu listesi, ayrıntı, çizim ve rapor.
+ import { denetle, SURUM } from "../denetle.mjs";
++import { kitaplikAc } from "../kitaplik.mjs";
+ import { DUZEY_ADI, sayfaAdi } from "../bulgu.mjs";
+ import { IB_MM } from "../sema_oku.mjs";
+ import { dosyalariOku, projeleriAyir } from "./yukle.mjs";
+@@ -143,12 +144,17 @@
+   durum.ceviri.no = no;
+   await projeAc(p.dosyalar, { kok: p.kok, kaynak: { ...p.kaynak, uyarilar: p.uyarilar } });
+ }
++/** Sayfaya gömülü KiCad kitaplığı ilk denetimde bir kez açılır; açılamazsa denetim onsuz sürer ve bu, sonuçta yazılır. */
++let kitaplikSozu = null;
++const kitapligiAl = () => (kitaplikSozu ??= kitaplikAc($('kicad-kitapligi').textContent).then((k) => { $('kicad-kitapligi').textContent = ''; return { kitaplik: k, sorun: null }; }, (e) => ({ kitaplik: null, sorun: String(e.message ?? e) })));
+ async function projeAc(dosyalar, { ornek = false, kok = null, secili = -1, basaDon = true, kaynak = null } = {}) {
+   perde('Denetleniyor…');
+   await bekle(30);
+   let sonuc;
+   try {
+-    sonuc = await denetle(dosyalar, { kok: kok ?? undefined, kaynak });
++    const { kitaplik, sorun } = await kitapligiAl();
++    sonuc = await denetle(dosyalar, { kok: kok ?? undefined, kaynak, kitaplik });
++    if (sorun) sonuc.denetlenemeyen.push(`KiCad kitaplığı açılamadı (${sorun}); bacak sıraları yalnızca üretici belgesi bulunan parçalarda karşılaştırıldı.`);
+   } catch (e) {
+     perde('');
+     ileti('Proje denetlenemedi.', 'hata', [String(e.message ?? e), `Dosya bozuk olabilir ya da desteklenmeyen bir sürümle kaydedilmiş olabilir. Projeyi ${kaynak ? 'kendi programında' : 'güncel KiCad ile'} açıp yeniden kaydetmeyi deneyin.`]);
+--- a/kabuk.html
++++ b/kabuk.html
+@@ -270 +270 @@
+-      <li>Parça kütüphanesinde olmayan parçaların bacak sırasını üretici belgesiyle karşılaştıramaz; bunları yukarıdaki listede adlarıyla gösterir.</li>
++      <li>Bacak sırasını üretici belgesiyle yalnızca kendi parça kütüphanesindeki parçalarda karşılaştırır. Öbür parçalarda KiCad'in gönüllülerce hazırlanan simge kitaplığına bakar; o kitaplıkta da yanlış olabilir. İkisinde de olmayan parçaları yukarıdaki listede adlarıyla gösterir.</li>
+@@ -273,0 +274,8 @@
++  <details>
++    <summary>Kullanılan kaynaklar ve lisansları</summary>
++    <ul>
++      <li>Parça bacak bilgisinin bir bölümü KiCad resmî simge kitaplığından alınmıştır (gitlab.com/kicad/libraries/kicad-symbols, 6 Aralık 2026 tarihli durum). Hazırlayanlar: KiCad kitaplık gönüllüleri. Lisansı: Creative Commons Atıf-AynıLisanslaPaylaş 4.0 Uluslararası (creativecommons.org/licenses/by-sa/4.0/deed.tr); KiCad'in ek istisnasıyla.</li>
++      <li>Yapılan değişiklik: çizimler, genel simgeler, üçten az ve 256'dan çok bacaklı parçalar çıkarıldı; bacak numarası, adı, türü ve kılıf bilgisi tek tabloda sıkıştırıldı. Bu tablo aynı lisansla paylaşılır; isteyen alıp kullanabilir. Kitaplık hiçbir güvence verilmeden sunulur.</li>
++      <li>KiCad ekibi bu programı hazırlamamış ve onaylamamıştır.</li>
++    </ul>
++  </details>
+@@ -278,0 +287,6 @@
++<!-- KiCad resmî simge kitaplığından çıkarılmış bacak tablosu.
++  Kaynak: https://gitlab.com/kicad/libraries/kicad-symbols (63659d9742145fe38f5a04081971d3ca3944c313, 2026-12-06). (c) KiCad kitaplık gönüllüleri.
++  Lisans: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/legalcode ; KiCad istisnası: https://www.kicad.org/libraries/license/
++  Değişiklik: yalnız bacak numarası, adı, türü, kılıf adı ve kılıf süzgeci alındı; genel simgeler ile 3'ten az, 256'dan çok bacaklılar çıkarıldı; sıkıştırıldı.
++  Bu tablo aynı lisansla paylaşılır; programın öbür bölümleri ayrı yapıttır. Güvence verilmez. -->
++<script type="text/plain" id="kicad-kitapligi">@@VERI veri/kicad_kitaplik.txt@@</script>
+@@ -316,0 +331,6 @@
++
++@@MODUL src/kitaplik.mjs@@
++
++@@MODUL src/kitaplik_esle.mjs@@
++
++@@MODUL src/kurallar_kitaplik.mjs@@

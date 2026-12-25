@@ -1,0 +1,27 @@
+DEVRE DENETİM 2.3.0 ADAYI – KiCad kitaplığı ölçümleri (25.12.2026)
+
+KAYNAK: gitlab.com/kicad/libraries/kicad-symbols, 63659d97 (06.12.2026), 22.834 simge.
+Programa giren: 18.868 parça, 5.357 ayrı bacak düzeni (3–256 bacak; genel simge ve bağlayıcılar hariç).
+
+KESİN (burada ölçüldü)
+- 538 açık proje (GitLab, 207 depo; 276'sı ilk kurallar yazıldıktan sonra indirildi, onlara bakılıp yalnız önem düzeyi ve eş yarı istisnası değişti): 2.2.1'in 18.522 bulgusunun hepsi aynı kaldı.
+- Yeni bulgu 4 (P01), 3 projede. Kitaplıkla fark dördünde de gerçek; bozuk kart kanıtı yok:
+  * TPS61022 (uydu güç kartı): simgede 7 bacağın hepsi yanlış numarada. Texas belgesi kitaplığı doğruluyor. Kart dosyası depoda yok.
+  * BC817 / BC807 (yumuşak kalkış kartı): simgede C ile E ters. Kartta uçlar kitaplığa göre doğru yere gidiyor; simge yanıltıcı, kart sağlam görünüyor.
+  * TPD6S300A: D1 ile D2 ters. Belge kitaplığı doğruluyor; iki uç aynı iş için, zararsız (öneri).
+- P02, P03, P04 gerçek projelerde hiç bulgu vermedi; yalnız sınamalarda denendi.
+- Bacak sırası karşılaştırılan parça: 2.832 içinden 196 -> 1.145. Kitaplıkla karşılaştırılan 949'un 457'si zaten KiCad'in kendi simgesi.
+- Bilerek iki bacağı değiştirilen 1.475 simge: 2.2.1 94 (%6), yeni 483 (%33) yakaladı. Yalnız kullanıcının çizdiği simgelerde 32 / 1.032 -> 173 / 1.032 (%17).
+- Kitaplığın 18.053 parçası kendisiyle karşılaştırıldı: 0 yanlış alarm.
+- KiCad 6 kitaplığı şimdikiyle: 13.072 parçada 6 fark; bunlar KiCad'in sonradan değiştirdiği simgeler (ADS1298, STSPIN230, VNH2SP30, PCA9306, MN3102, 74LS256).
+- Her parça tablodan çıkarılıp adı arandı (18.868): benzer addan 1 yanlış alarm (TSV911RILT).
+- Sayfa 995 KB -> 1,53 MB; sıkışık 282 -> 670 KB. 6 kat yavaşlatılmış işlemcide açılış yaklaşık 2,0 -> 2,4 sn. Uygulamanın indirme sınırı 30 MB.
+- Sınama 20/20. Örnek projenin bulguları aynı.
+
+MUHTEMEL
+- Lisans: tabloyu ayrı blokta, kaynak ve değişiklik notuyla, CC BY-SA 4.0 altında dağıtmak yeterli. Program kodunun bu lisansa girmediği bizim yorumumuz; hukuk görüşü değil.
+
+BİLİNMİYOR
+- Gerçek telefonda hız ve görünüm. Kitaplıkta kaç yanlış olduğu.
+
+BİLİNEN KİTAPLIK HATASI: TMUX1208PW'nin 3. bacağı kitaplıkta VSS, Texas belgesinde boş (NC). Bu yüzden kitaplık bulguları en çok "Uyarı / Muhtemel".
