@@ -406,12 +406,28 @@ const AILE_EKLERI = [
 ];
 const ekZararsiz = (taban, ek) => ZARARSIZ_EK.test(ek) || AILE_EKLERI.some(([t, e]) => t.test(taban) && e.test(ek));
 
+/** Satıcı stok kodunun başındaki sayı (863-LM339DR2G) parça adından değildir. */
+const SATICI_ON_EKI = /^\d{2,3}-(?=[A-Z]{2})/i;
+/**
+ * 74 serisinde aynı işlev numarası bütün ailelerde (HC, HCT, LS, LVC …) aynı bacak sırasıdır. Besleme bacakları köşede olmayan eski
+ * parçalarda (7473, 7490 …) aileler arasında fark olabildiği için onlar dışarıda bırakılır.
+ */
+const AILE_74 = /^74(?:HCT?|HCU|LS|ALS|AS|F|S|AHCT?|VHCT?|LVC|LVT|LVTH|LV|LCX|ALVC|ACT?|ABT|BCT|AUP|AUC)([1-3]G|)(\d{2,3})(?!\d)/i;
+const AILE_DISI = new Set(['73', '75', '76', '77', '78', '83', '90', '91', '92', '93', '94', '95', '96']);
+function aileden74(kitaplik, t) {
+  const m = AILE_74.exec(t);
+  if (!m || (!m[1] && AILE_DISI.has(m[2]))) return null;
+  const l = [];
+  for (const [a, kayitlar] of kitaplik.dizin) if (a.startsWith('74')) for (const k of kayitlar) { const x = AILE_74.exec(k.taban); if (x && x[1].toUpperCase() === m[1].toUpperCase() && x[2] === m[2]) l.push(k); }
+  return l.length ? { bicim: 'aile', guvenli: true, kayitlar: l, uzunlar: [] } : null;
+}
+
 /**
  * Metindeki parça adına uyan kitaplık kayıtları. En güvenilir eşleşme biçimi seçilir; birden çok kayıt dönebilir.
- * @returns {{bicim:'tam'|'ek'|'kisa', guvenli:boolean, kayitlar:Kayit[], uzunlar:Kayit[]} | null} guvenli: eşleşme bulgu yazacak kadar sağlam
+ * @returns {{bicim:'tam'|'ek'|'kisa'|'aile', guvenli:boolean, kayitlar:Kayit[], uzunlar:Kayit[]} | null} guvenli: eşleşme bulgu yazacak kadar sağlam
  */
 function adaGoreBul(kitaplik, metin) {
-  const t = onEksiz(sadelestir(String(metin ?? '').replace(/\(.*?\)|#.*$/g, '').trim().replace(KILIF_EKI, '')));
+  const t = onEksiz(sadelestir(String(metin ?? '').replace(/\(.*?\)|#.*$/g, '').trim().replace(SATICI_ON_EKI, '').replace(KILIF_EKI, '')));
   if (t.length < EN_KISA_AD || t.length > 40 || !/\d/.test(t) || !/[A-Z]/i.test(t)) return null;
   const anahtar = t.toUpperCase();
   if (kitaplik.sonuclar.has(anahtar)) return kitaplik.sonuclar.get(anahtar);
@@ -426,7 +442,7 @@ function adaGoreBul(kitaplik, metin) {
     } else if (t.length >= EN_KISA_YARIM_AD && k.taban.length > t.length && k.taban.slice(0, t.length).toUpperCase() === anahtar && !(/\d$/.test(t) && /\d/.test(k.taban[t.length]))) kisa.push(k);
   }
   // Tam ad başka kılıfların uzun adlarının da başı olabilir (TPS7A20 → TPS7A20xxxDBV …): kılıfa göre ayıklama için hepsi döner.
-  const r = tam.length ? { bicim: 'tam', guvenli: true, kayitlar: tam, uzunlar: kisa } : ek.length ? { bicim: 'ek', guvenli, kayitlar: ek, uzunlar: [] } : kisa.length ? { bicim: 'kisa', guvenli: false, kayitlar: kisa, uzunlar: [] } : null;
+  const r = tam.length ? { bicim: 'tam', guvenli: true, kayitlar: tam, uzunlar: kisa } : ek.length ? { bicim: 'ek', guvenli, kayitlar: ek, uzunlar: [] } : kisa.length ? { bicim: 'kisa', guvenli: false, kayitlar: kisa, uzunlar: [] } : aileden74(kitaplik, t);
   kitaplik.sonuclar.set(anahtar, r);
   return r;
 }
@@ -2100,8 +2116,24 @@ function direncOku(deger) {
 }
 
 /** Değer alanından sabit regülatörün çıkış gerilimini okur: "AMS1117-3.3" → 3.3, "LM7805" → 5, "XC6206P332MR" → 3.3 */
+/** Sabit çıkışlı düzenleyici aileleri: parça adındaki iki haneli kod çıkış gerilimini söyler (33 → 3,3 V). */
+const CIKIS_KODU = new Set([9, 12, 15, 18, 20, 21, 25, 27, 28, 29, 30, 33, 36, 42, 50]);
+const KODLU_AILELER = [
+  /TPS7(?!0[13478]|12|A)\d\d(\d\d)(?!\d)/, /TPS7A\d\d(\d\d)(?!\d)/, /TLV7\d\d(\d\d)(?!\d)/,      // Texas: TPS793|33, TPS7A20|33, TLV743|25; ikili çıkışlı TPS701, 703, 707, 712 … dışarıda
+  /(?:^|[^A-Z])HT7[1358](\d\d)(?!\d)/, /XC62\d\d[A-Z](\d\d)\d(?!\d)/, /ME62\d\d[A-Z](\d\d)(?!\d)/, /RT90\d\d[A-Z]?-(\d\d)(?!\d)/, /MCP170\d[A-Z]*-(\d\d)0\d(?!\d)/, /78[LMR]\d?(33)(?!\d)/,
+];
+/** 1117 türevlerinde 12, üreticiye göre 1,2 V ya da 12 V olabilir: o kod okunmaz. */
+const KODLU_1117 = /1117[A-Z]{1,4}(15|18|20|25|33|50)(?!\d)/;
+/** Kodu doğrudan volt olan aileler (LM2940-12 on iki volttur). */
+const VOLTLU = /(?:LM29(?:37|40)|LM25(?:74|75|76|95|96)|LM340|LM341|LP2950)[A-Z]*-(\d{1,2}(?:\.\d)?)(?![\d.])/;
 function degerdenGerilim(deger) {
   const s = String(deger).toUpperCase();
+  const volt = VOLTLU.exec(s);
+  if (volt) return Number(volt[1]) <= 24 ? Number(volt[1]) : Number(volt[1]) / 10;
+  for (const re of [...KODLU_AILELER, KODLU_1117]) { const k = re.exec(s); if (k && CIKIS_KODU.has(Number(k[1]))) return Number(k[1]) / 10; }
+  if (/1117[A-Z]{1,4}12(?!\d)/.test(s)) return null;
+  const uclu = /SPX3819[A-Z0-9]*(?:-L)?-(\d)-(\d)(?!\d)/.exec(s);
+  if (uclu) return Number(`${uclu[1]}.${uclu[2]}`);
   let m = /78[LMS]?(\d\d)(?!\d)/.exec(s) || /79[LM]?(\d\d)(?!\d)/.exec(s);
   if (m) { const v = Number(m[1]); const neg = /79[LM]?\d\d/.test(s); return (neg ? -1 : 1) * v; }
   m = /[-_ ](\d{1,2})[.,](\d{1,2})V?(?![0-9])/.exec(s);                 // -3.3  -5.0  _1.8V
@@ -7813,6 +7845,74 @@ const DUZENLEYICILER = [
   { desen: /TPS563201/i, vref: 0.768, kaynak: 'Texas Instruments, TPS563201 veri sayfası (https://www.ti.com/lit/ds/symlink/tps563201.pdf)' },
   { desen: /MT3608/i, vref: 0.6, diyot: 'yukselten', kaynak: 'Aerosemi, MT3608 veri sayfası (Olimex kopyası)' },
   { desen: /TPS61040/i, vref: 1.233, diyot: 'yukselten', kaynak: 'Texas Instruments, TPS61040 veri sayfası (https://www.ti.com/lit/ds/symlink/tps61040.pdf)' },
+  // 2.5.0: belge/vref.json dosyasından (üst direnç çıkıştan geri besleme ucuna, alt direnç toprağa).
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54302(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.596, kaynak: "Texas Instruments, TPS54302 veri sayfası, SLVSDG6C, elektriksel özellikler tablosu 5.5 (https://www.ti.com/lit/gpn/tps54302)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54202(?![\\dH])(?!\\S*Q1)", 'i'), vref: 0.596, kaynak: "Texas Instruments, TPS54202 veri sayfası, SLVSD26C, elektriksel özellikler tablosu 5.5 (https://www.ti.com/lit/gpn/tps54202)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54360(?![\\dB])(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54360 veri sayfası, SLVSBB4G, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/tps54360)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54360B(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54360B veri sayfası, SNVSB93, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS54360B)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54340(?![\\dB])(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54340 veri sayfası, SLVSBK0D, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS54340)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54340B(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54340B veri sayfası, SNVSB92, elektriksel özellikler tablosu 6.5 (https://ti.com/lit/gpn/tps54340b)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54560(?![\\dB])(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54560 veri sayfası, SLVSBN0C, elektriksel özellikler tablosu 6.5 (https://www.ti.com/lit/gpn/tps54560)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS54560B(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS54560B veri sayfası, SLVSF00, elektriksel özellikler tablosu 6.5 (https://www.ti.com/lit/gpn/tps54560b)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS5450(?!\\d|-EP)(?!\\S*Q1)", 'i'), vref: 1.221, kaynak: "Texas Instruments, TPS5450 veri sayfası, SLVS757E, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS5450)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS562200(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.765, kaynak: "Texas Instruments, TPS562200/TPS563200 veri sayfası, SLVSCB0E, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS562200)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS563200(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.765, kaynak: "Texas Instruments, TPS562200/TPS563200 veri sayfası, SLVSCB0E, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS562200)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS56220[18](?!\\d)(?!\\S*Q1)", 'i'), vref: 0.768, kaynak: "Texas Instruments, TPS562201/TPS562208 veri sayfası, SLVSD91D, elektriksel özellikler tablosu 5.5 (https://www.ti.com/lit/gpn/TPS562201)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS62130A?(?![\\dA-Z]*Q1)(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS62130 veri sayfası, SLVSAG7F, bölüm 9.2.2.1 (https://www.ti.com/lit/gpn/TPS62130)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS62160(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS62160 veri sayfası, SLVSAM2E, elektriksel özellikler tablosu (https://ti.com/lit/pdf/SLVSAM2)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS62175(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS62175/TPS62177 veri sayfası, SLVSB35C, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS62177)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS61088(?!\\d)(?!\\S*Q1)", 'i'), vref: 1.204, kaynak: "Texas Instruments, TPS61088 veri sayfası, SLVSCM8D, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/tps61088)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS61023(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.595, kaynak: "Texas Instruments, TPS61023 veri sayfası, SLVSF14B, elektriksel özellikler tablosu 6.5 (https://www.ti.com/lit/gpn/TPS61023)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS61200(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.5, kaynak: "Texas Instruments, TPS61200/61201/61202 veri sayfası, SLVS577E, elektriksel özellikler tablosu (https://ti.com/lit/pdf/slvs577)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS63000(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.5, kaynak: "Texas Instruments, TPS63000/63001/63002 veri sayfası, SLVS520C, elektriksel özellikler tablosu (https://ti.com/lit/pdf/slvs520)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS63020(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.5, kaynak: "Texas Instruments, TPS63020/63021 veri sayfası, SLVS916I, elektriksel özellikler tablosu (https://ti.com/lit/pdf/slvs916)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS63060(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.5, kaynak: "Texas Instruments, TPS63060/63061 veri sayfası, SLVSA92C, elektriksel özellikler tablosu 7.5 (https://ti.com/lit/pdf/slvsa92)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS6307(0|02)(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS63070 veri sayfası, SLVSC58B, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/TPS63070)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPSM8663[78](?!\\d)(?!\\S*Q1)", 'i'), vref: 0.6, kaynak: "Texas Instruments, TPSM86637/TPSM86638 veri sayfası, SLVSHT0, elektriksel özellikler tablosu 5.5 (https://www.ti.com/tw/lit/gpn/tpsm86637)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPSM8282[123]A?(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.6, kaynak: "Texas Instruments, TPSM82821/82822/82823 veri sayfası, SLVSEP0F, elektriksel özellikler tablosu (https://ti.com/lit/pdf/SLVSEP0)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TPS8208[45](?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TPS82084/TPS82085 veri sayfası, SLVSCN4D, elektriksel özellikler tablosu (https://ti.com/lit/pdf/SLVSCN4)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LM2575(HV)?(TV|T|SX|S|MX|M|D2T)?-?ADJ", 'i'), vref: 1.23, kaynak: "Texas Instruments, LM2575-N/LM2575HV veri sayfası, SNVS106E, elektriksel özellikler tablosu; onsemi LM2575/D Rev. 14 aynı değeri verir (https://www.ti.com/lit/gpn/lm2575-n)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LM2577[A-Z]{0,2}-?ADJ", 'i'), vref: 1.23, kaynak: "Texas Instruments, LM2577 veri sayfası, SNOS658D, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/LM2577)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LM5164(?!\\d)(?!\\S*Q1)", 'i'), vref: 1.2, kaynak: "Texas Instruments, LM5164 veri sayfası, SNVSAU4D, elektriksel özellikler tablosu 5.5 (https://www.ti.com/lit/pdf/SNVSAU4)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LMR33630(?!\\d)(?!\\S*Q1)", 'i'), vref: 1.0, kaynak: "Texas Instruments, LMR33630 veri sayfası, SNVSAN3F, elektriksel özellikler tablosu 7.5 (https://www.ti.com/lit/gpn/lmr33630)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LMR14030(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.75, kaynak: "Texas Instruments, LMR14030 veri sayfası, SNVSA81B, elektriksel özellikler tablosu (https://ti.com/lit/gpn/lmr14030)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LMR14050(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.75, kaynak: "Texas Instruments, LMR14050 veri sayfası, SNVSAA6B, elektriksel özellikler tablosu 5.5 (https://ti.com/lit/gpn/LMR14050)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LMR16006(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.765, kaynak: "Texas Instruments, LMR16006 veri sayfası, SNVSA24, elektriksel özellikler tablosu ve bölüm 8.3.3 (https://ti.com/lit/pdf/snvsa24)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LMR51420(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.6, kaynak: "Texas Instruments, LMR51420 veri sayfası (Çince baskı), ZHCSMT4C, elektriksel özellikler tablosu 7.5 (https://edgeworker.ti.com/cn/lit/gpn/lmr51420)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP1584(?!\\d)", 'i'), vref: 0.8, kaynak: "Monolithic Power Systems, MP1584 veri sayfası, Rev. 1.0 (08.08.2011), elektriksel özellikler tablosu (https://www.monolithicpower.com/pub/media/document/MP1584_r1.1.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP2307(?!\\d)", 'i'), vref: 0.925, kaynak: "Monolithic Power Systems, MP2307 veri sayfası, Rev. 1.9 (28.05.2008), elektriksel özellikler tablosu (https://www.monolithicpower.com/pub/media/document/MP2307_r1.3.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP2315(?![\\dS])", 'i'), vref: 0.791, kaynak: "Monolithic Power Systems, MP2315 veri sayfası, Rev. 1.01 (08.01.2014), elektriksel özellikler tablosu (https://docs.rs-online.com/28eb/A700000013717006.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP2315S(?!\\d)", 'i'), vref: 0.791, kaynak: "Monolithic Power Systems, MP2315S veri sayfası, Rev. 1.0 (21.12.2015), elektriksel özellikler tablosu (https://docs.rs-online.com/e1ba/A700000013717046.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP2359(?!\\d)", 'i'), vref: 0.81, kaynak: "Monolithic Power Systems, MP2359 veri sayfası, Rev. 1.21 (18.07.2011), elektriksel özellikler tablosu (https://docs.rs-online.com/48a6/A700000013717454.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MP1470(?![\\dBH])", 'i'), vref: 0.8, kaynak: "Monolithic Power Systems, MP1470 veri sayfası, Rev. 1.02 (27.08.2013), elektriksel özellikler tablosu (https://cdn.components.ru/media/PDF/8035802.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP6320[01](?![\\dQ])", 'i'), vref: 0.8, kaynak: "Diodes Incorporated, AP63200/63201/63203/63205 veri sayfası, DS41326 Rev. 2-2, elektriksel özellikler tablosu (https://cdn.sparkfun.com/assets/e/3/d/9/d/AP63200-AP63201-AP63203-AP63205.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP62200(?![\\dT])", 'i'), vref: 0.8, kaynak: "Diodes Incorporated, AP62200 veri sayfası, DS41957 Rev. 2-2, elektriksel özellikler tablosu (https://www.mouser.com/pdfDocs/AP62200.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP3211(?!\\d)", 'i'), vref: 0.81, kaynak: "Diodes Incorporated, AP3211 veri sayfası, DS41396 Rev. 2-2, elektriksel özellikler tablosu (https://cdn.eicom.ru/media/PDF/393958.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP1509-?(ADJ|S[GL](?![A-Z0-9]))", 'i'), vref: 1.23, kaynak: "Diodes Incorporated, AP1509 veri sayfası, DS31016 Rev. 6-2, elektriksel özellikler tablosu (https://cdn.components.ru/media/PDF/393282.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AOZ1280(?!\\d)", 'i'), vref: 0.8, kaynak: "Alpha & Omega Semiconductor, AOZ1280 veri sayfası, Rev. 1.1 (08.2011), elektriksel özellikler tablosu (https://www.aosmd.com/sites/default/files/res/datasheets/AOZ1280CI.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])XL4015(?!\\d)", 'i'), vref: 1.25, kaynak: "XLSEMI, XL4015 veri sayfası, Rev 1.4, elektriksel özellikler tablosu (https://pdf.voron.ua/files/pdf/XLSEMI/xl4015.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])XL4016(?!\\d)", 'i'), vref: 1.25, kaynak: "XLSEMI, XL4016 veri sayfası, Rev 1.3, elektriksel özellikler tablosu (https://test.robu.in/wp-content/uploads/2020/09/XL4016-datasheet.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])XL6009(?!\\d)", 'i'), vref: 1.25, kaynak: "XLSEMI, XL6009 veri sayfası, Rev 1.0, elektriksel özellikler tablosu (https://www.mikrocontroller.net/attachment/344020/XL6009.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])XL1509-?ADJ", 'i'), vref: 1.23, kaynak: "XLSEMI, XL1509 veri sayfası (Digi-Key kopyası; belge sürümü metinden okunamadı), bacak açıklaması ve elektriksel özellikler tablosu (https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/6283/XL1509-12-EV.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])XL7015(?!\\d)", 'i'), vref: 1.25, kaynak: "XLSEMI, XL7015 veri sayfası, Rev 1.6, elektriksel özellikler tablosu (https://cdn.ozdisan.com/ETicaret_Dosya/742962_172147.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])SY8089(?!A1|\\d)", 'i'), vref: 0.6, kaynak: "Silergy, AN_SY8089/SY8089A, Rev. 0.9A, elektriksel özellikler tablosu (https://static.chipdip.ru/lib/930/DOC012930027.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])SY8089A1(?!\\d)", 'i'), vref: 0.6, kaynak: "Silergy, AN_SY8089A1, Rev. 0.0 (2018), elektriksel özellikler tablosu (https://datasheet.eeworld.com.cn/view/22593912.html)" },
+  { desen: new RegExp("(^|[^A-Z0-9])SY8008(?!\\d)", 'i'), vref: 0.6, kaynak: "Silergy, AN_SY8008A/B/C, Rev. 1.0, elektriksel özellikler tablosu (https://widora.cn/_media/sy8008.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])RT8059(?!\\d)", 'i'), vref: 0.6, kaynak: "Richtek, DS8059-05 (01.2014), elektriksel özellikler tablosu (https://www.richtek.com/assets/product_file/RT8059/DS8059-05.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MCP16301(?!\\d)", 'i'), vref: 0.8, kaynak: "Microchip, MCP16301/H veri sayfası, DS20005004E, elektriksel özellikler tablosu (https://www.farnell.com/datasheets/3191418.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MCP1631[12](?!\\d)", 'i'), vref: 0.8, kaynak: "Microchip, MCP16311/2 veri sayfası, DS20005255C, elektriksel özellikler tablosu (https://media.jaycar.com.au/product/resources/ZV1680_datasheetMain_97131.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MCP1640(?!\\d)", 'i'), vref: 1.21, kaynak: "Microchip, MCP1640/B/C/D veri sayfası, DS20002234E, elektriksel özellikler tablosu (https://www.farnell.com/datasheets/3626316.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LT1763([CIMX]P?(S8|DE))?(?![A-Z0-9]|-\\d)", 'i'), vref: 1.22, kaynak: "Linear Technology (Analog Devices), LT1763 Series veri sayfası, 1763fg Rev G, elektriksel özellikler tablosu (https://xdevs.com/doc/Linear/Datasheets/1763fg.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LT8640(?![\\dSA])", 'i'), vref: 0.97, kaynak: "Analog Devices, LT8640/LT8640-1 veri sayfası, elektriksel özellikler tablosu (https://www.analog.com/media/en/knowledge-bundles/lt8640.md)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LTC3406(ES5)?(?![A-Z0-9]|-\\d)", 'i'), vref: 0.6, kaynak: "Analog Devices, LTC3406 veri sayfası, 3406fa, elektriksel özellikler tablosu (https://www.analog.com/media/en/knowledge-bundles/3406fa.md)" },
+  { desen: new RegExp("(^|[^A-Z0-9])MIC29(15|30|50|75)[23](?![\\dA])", 'i'), vref: 1.24, kaynak: "Micrel (Microchip), MIC29150/29300/29500/29750 veri sayfası, M9999-050510-B, elektriksel özellikler tablosu (https://www.farnell.com/datasheets/578458.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP7361(-?ADJ)?(?![A-Z0-9]|-\\d)", 'i'), vref: 0.8, kaynak: "Diodes Incorporated, AP7361 veri sayfası, DS33626 Rev. 9-2, çıkış gerilimi ayarı bölümü (https://dtsheet.com/doc/1801775/ap7361)" },
+  { desen: new RegExp("(^|[^A-Z0-9])AP7361C(-?ADJ)?(?![A-Z0-9]|-\\d)", 'i'), vref: 0.8, kaynak: "Diodes Incorporated, AP7361C veri sayfası, DS37274 Rev. 4-2, elektriksel özellikler tablosu (https://static.chipdip.ru/lib/349/DOC012349554.pdf)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TLV75801(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.55, kaynak: "Texas Instruments, TLV758P veri sayfası, SBVS351D, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/tlv758p)" },
+  { desen: new RegExp("(^|[^A-Z0-9])TLV76701(?!\\d)(?!\\S*Q1)", 'i'), vref: 0.8, kaynak: "Texas Instruments, TLV767 veri sayfası, SLVSE84D, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/tlv767)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LM2941(?!\\d|QML|W|J)", 'i'), vref: 1.275, kaynak: "Texas Instruments, LM2941/LM2941C veri sayfası, SNVS770I, elektriksel özellikler tablosu 6.5 ve s. 1 çizimi (https://ti.com/lit/gpn/LM2941)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LP2951(-N(?![A-Z0-9])|A?C(MMX?|MX?|N|SDX?)(?![A-Z0-9]))", 'i'), vref: 1.235, kaynak: "Texas Instruments, LP2950-N/LP2951-N veri sayfası, SNVS764R, elektriksel özellikler tablosu (https://www.ti.com/lit/gpn/lp2951-n)" },
+  { desen: new RegExp("(^|[^A-Z0-9])LP2951-\\d\\dADJ", 'i'), vref: 1.23, kaynak: "Texas Instruments, LP2950/LP2951 veri sayfası, SLVS582L, elektriksel özellikler tablosu 5.5 (https://www.ti.com/lit/gpn/lp2951)" },
 ];
 
 return { DUZENLEYICILER };
@@ -8422,6 +8522,385 @@ function basvuruUclari(c) {
 return { tasarimAileKurallari };
 })();
 
+// ===== src/kurallar_tasarim_ag.mjs
+__m["src/kurallar_tasarim_ag.mjs"] = (function () {
+// Tasarım bilgisi kurallarının altıncı bölümü (T83 – T95): birbirine karışan adlar, ortak hatta adres çakışması, devre dışı kalan koruma,
+// hiç çalışamayacak biçimde bağlanan denetim uçları ve birleşmeyen topraklar. Yalnız bağlantı listesinden çalışır; bulgular "muhtemel" sayılır.
+const { DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
+const { direncOku } = __m["src/parca_tani.mjs"];
+const { simgeKutbu } = __m["src/kurallar_simge.mjs"];
+const { transistorKutbu } = __m["src/transistor_bilgisi.mjs"];
+
+const kimlik = (so) => `${so.deger} ${so.sembol.libId.split(':').pop()}`;
+const sadeAd = (ad) => String(ad ?? '').replace(/~\{([^}]*)\}/g, '$1').replace(/\{slash\}/g, '/').toUpperCase();
+const adParcalari = (ad) => sadeAd(ad).split(/[/(),\s|]+/).filter(Boolean);
+const bacakYaz = (c, p, x) => c.ekle({ guven: GUVEN.MUHTEMEL, nerede: c.konumu(p), konum: `${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`, parca: p.so.ref, hat: p.hat, ...x });
+const uclar = (c, hat) => (hat ? hat.bacaklar.filter(c.gercek) : []);
+const adliHat = (hat) => !!hat && !/^(Net-\(|unconnected-\()/.test(hat.ad);
+const sonAd = (hat) => sadeAd(hat.ad.split('/').pop());
+const EN_AZ_BACAK = 4;
+
+function tasarimAgKurallari(c) {
+  caprazAd(c);
+  adresCakismasi(c);
+  sigortaDisi(c);
+  yukseltecGirisCikis(c);
+  kapaliBaglanan(c);
+  regulatorKopruleme(c);
+  yalnizGirisUclari(c);
+  pKanalSurme(c);
+  ayriTopraklar(c);
+  dortUcluKristal(c);
+  esBaglayicilar(c);
+  esp32Acilis(c);
+}
+
+// ================================================================ T86: bacak, aynı parçanın başka bir bacağının adını taşıyan hatta
+/** Karşı tarafın gözünden adlandırılabilen (TX ↔ RX gibi) ya da başka kuralın baktığı (SDA / SCL, D+ / D−) adlar. */
+const BAKISA_BAGLI = /(^|_)(U?S?ART\d*_?)?([TR]XD?\d*|RTS|CTS|DTR|DSR|SDI|SDO|SI|SO|DIN|DOUT|DI|DO|IN\d*|OUT\d*|INPUT|OUTPUT|SDA\d*|SCL\d*|D\+|D-|DP|DM|DN)(_|$)|^[TR]X[DPN]?\d*[PN+-]?$/;
+const GENEL_UC = /^(P[A-K]_?\d+|(GPIO|GP|IO|D|A|P|Y|Q|B|X|K|R|C|S|PIN_?|CH|AIN|NC|COM|NO)_?\d*|\d+|~|)$/;
+/** Kanal numarası atılmış ad: 1IN- ile 2IN- aynı görevdir. */
+const kanalsiz = (a) => a.replace(/^\d|\d$|(?<=[A-Z])[A-D]$/g, '');
+/** İki hat aynı sayfada mı, ya da biri bütün sayfalarda geçerli mi? */
+const sayfasi = (hat) => (hat.ad.includes('/') ? hat.ad.slice(0, hat.ad.lastIndexOf('/')) : null);
+const ayniYerde = (x, y) => sayfasi(x) === null || sayfasi(y) === null || sayfasi(x) === sayfasi(y);
+function caprazAd(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const bl = c.tumBacaklar(so).filter((p) => p.hat);
+    if (bl.length < EN_AZ_BACAK) continue;
+    const adla = new Map();
+    for (const p of bl) { const a = sadeAd(p.ad); adla.set(a, adla.has(a) ? null : p); }      // aynı adlı iki bacak varsa karar verilmez
+    const bildirilen = new Set();
+    for (const p of bl) {
+      const a = sadeAd(p.ad);
+      if (!adliHat(p.hat) || c.rayMi(p.hat) || GENEL_UC.test(a) || BAKISA_BAGLI.test(a) || adla.get(a) !== p || bildirilen.has(a)) continue;
+      const h = sonAd(p.hat), q = h !== a ? adla.get(h) : null;
+      if (!q || GENEL_UC.test(h) || BAKISA_BAGLI.test(h)) continue;
+      if (kanalsiz(a) === kanalsiz(h)) continue;      // ikili parçada kanalların yer değiştirmesi zararsızdır
+      const yerDegismis = q.hat !== p.hat && adliHat(q.hat) && sonAd(q.hat) === a;
+      const sahipsiz = q.hat === p.hat ? c.b.hatlar.find((x) => x !== p.hat && adliHat(x) && sonAd(x) === a && ayniYerde(x, p.hat) && uclar(c, x).length) : null;
+      if (!yerDegismis && !sahipsiz) continue;
+      bildirilen.add(a); bildirilen.add(h);
+      bacakYaz(c, p, yerDegismis ? {
+        kod: 'T86', duzey: DUZEY.HATA, baslik: 'Aynı parçanın iki bacağı birbirinin hattına bağlı',
+        neden: `${bacakAdi(p)} "${hatGorunenAd(p.hat.ad)}" hattında, ${bacakAdi(q)} ise "${hatGorunenAd(q.hat.ad)}" hattında. Hat adları bu iki bacağın adlarıyla aynı ama çapraz; etiketler yer değiştirmiş görünüyor.`,
+        duzeltme: 'İki etiketi yer değiştirin. Bağlantı bilerek çaprazsa hatların adını değiştirin.',
+      } : {
+        kod: 'T86', duzey: DUZEY.UYARI, baslik: 'Bacak, başka bir bacağın adını taşıyan hatta bağlı',
+        neden: `${bacakAdi(p)} ile ${bacakAdi(q)} aynı "${hatGorunenAd(p.hat.ad)}" hattında. Projede "${hatGorunenAd(sahipsiz.ad)}" adlı ayrı bir hat var ve ${so.ref} parçasına ulaşmıyor (${uclar(c, sahipsiz).slice(0, 4).map((x) => `${x.so.ref}.${x.numara}`).join(', ')}). Etiketin adı kopyalanıp değiştirilmemiş olabilir.`,
+        duzeltme: `${bacakAdi(p)} ucundaki etiketi "${hatGorunenAd(sahipsiz.ad.split('/').pop())}" yapın.`,
+      });
+    }
+  }
+}
+
+// ================================================================ T87: aynı I²C hattında aynı adresli iki parça
+const ADRES = /^(A[0-2]|AD[0-2]|ADDR?\d?|ADR\d?|ADDRESS\d?|SA\d|SAO|AS\d?|ASEL|I2C_?ADDR\d?|ADDR?_?SEL|SDO|CAD?[0-2])$/;
+const ARADAKI = /PCA9(517|306|60[01]|615)|TCA9(517|406|80[0-3]|6[01]7)|TXS0|TXB0|PCA954|TCA954|PCA984|LTC43|ISO15|ADUM|P82B|LSF0|BSS138|HEADER|CONN/i;
+function adresCakismasi(c) {
+  const obek = new Map();
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || ARADAKI.test(kimlik(so))) continue;
+    const bl = c.tumBacaklar(so), bul = (re) => bl.filter((p) => p.hat && !c.rayMi(p.hat) && adParcalari(p.ad).some((a) => re.test(a)));
+    const sda = bul(/^(I2C\d*_?)?SDA\d?$/), scl = bul(/^(I2C\d*_?)?SCL\d?$/);
+    if (sda.length !== 1 || scl.length !== 1 || bl.length > 40) continue;
+    const k = `${sadeAd(so.deger)}|${so.sembol.libId}`, a = obek.get(k) ?? obek.set(k, []).get(k);
+    a.push({ so, sda: sda[0], scl: scl[0], bl });
+  }
+  const seviye = (p) => {
+    if (!p.hat || uclar(c, p.hat).length < 2) return 'bos';
+    if (c.toprakMi(p.hat)) return '0';
+    if (c.ray(p.hat)) return '1';
+    const r = uclar(c, p.hat).filter((q) => c.tur(q.so) === 'direnc').map((q) => { const h = c.karsiBacak(q)?.hat; return `${sadeAd(q.so.deger)}>${c.toprakMi(h) ? 0 : c.ray(h) ? 1 : h?.ad}`; }).sort();
+    // Yalnız dirençle belirlenen uç: dirençler aynıysa seviye aynıdır. Köprü, anahtar ya da sürülen uç kendi başına ayrıdır.
+    const yalniz = uclar(c, p.hat).every((q) => q.so.ref === p.so.ref || ['direnc', 'kondansator', 'testnoktasi'].includes(c.tur(q.so)));
+    return yalniz && r.length ? r.join('+') : `hat:${p.hat.kod}`;
+  };
+  for (const l of obek.values()) {
+    if (l.length < 2) continue;
+    const gorulen = new Map();
+    for (const x of l) {
+      const adres = x.bl.filter((p) => adParcalari(p.ad).some((a) => ADRES.test(a)));
+      const k = `${x.sda.hat.kod}|${x.scl.hat.kod}|${adres.map((p) => `${p.numara}=${seviye(p)}`).join(',')}`, e = gorulen.get(k);
+      if (!e) { gorulen.set(k, { ...x, adres, esler: [x.so] }); continue; }
+      e.esler.push(x.so);
+    }
+    for (const e of gorulen.values()) {
+      if (e.esler.length < 2) continue;
+      // Adres bacağı adından tanınmadıysa: aynı numaralı bir ucu birinde toprağa, öbüründe beslemeye bağlanan parçaların adresi ayrı sayılır.
+      if (!e.adres.length && e.bl.some((p) => { const s0 = seviye(p); return (s0 === '0' || s0 === '1') && e.esler.slice(1).some((so) => { const q = c.tumBacaklar(so).find((x) => x.numara === p.numara), s1 = q ? seviye(q) : s0; return s1 !== s0; }); })) continue;
+      const bilinen = e.adres.length > 0, liste = e.esler.map((s) => s.ref).join(', ');
+      bacakYaz(c, e.adres[0] ?? e.sda, {
+        kod: 'T87', duzey: bilinen ? DUZEY.UYARI : DUZEY.ONERI, baslik: 'Aynı I²C hattında aynı adresli parçalar',
+        neden: `${liste} (${e.so.deger}) aynı I²C hattında ("${hatGorunenAd(e.sda.hat.ad)}", "${hatGorunenAd(e.scl.hat.ad)}"). ${bilinen ? `Adres bacakları da (${e.adres.map((p) => sadeAd(p.ad)).join(', ')}) aynı seviyede; parçalar aynı adrese yanıt verir ve birbirini bozar.` : 'Simgede adres seçme bacağı görünmüyor; parçanın adresi sabitse ikisi aynı adrese yanıt verir.'}`,
+        duzeltme: bilinen ? `Birinin adres bacağını (${sadeAd(e.adres[0].ad)}) öbür seviyeye bağlayın; hangi seviyenin hangi adresi verdiği üretici belgesindedir.` : 'Parçanın belgesinden adresini denetleyin; sabitse ikinci bir I²C hattı ya da hat seçici kullanın.',
+        isaretler: e.esler.slice(0, 40).map((s) => c.sembolKonumu(s)),
+        kaynak: 'NXP UM10204, I²C-bus specification and user manual: hattaki her parçanın adresi ayrı olmalıdır.',
+      });
+    }
+  }
+}
+
+// ================================================================ T88: sigortanın bir yanında yük yok, yük sigortadan önce alınmış
+const YUK_DEGIL = new Set(['direnc', 'kondansator', 'testnoktasi', 'led', 'tvs', 'zener']);
+function sigortaDisi(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'sigorta') continue;
+    const l = c.ikiBacak(so);
+    if (!l?.[0].hat || !l[1].hat || l[0].hat === l[1].hat) continue;
+    const yan = l.map((p) => ({ p, u: uclar(c, p.hat).filter((q) => q.so.ref !== so.ref) }));
+    const bos = yan.find((y) => y.u.length && !c.rayMi(y.p.hat) && y.u.every((q) => YUK_DEGIL.has(c.tur(q.so)))), dolu = yan.find((y) => y !== bos);
+    if (!bos || dolu.u.filter((q) => !YUK_DEGIL.has(c.tur(q.so))).length < 2) continue;
+    // Direnç üzerinden bir tüketici besleniyorsa (akım ölçümü) sigorta görevindedir.
+    if (bos.u.some((q) => { const r = c.tur(q.so) === 'direnc' ? direncOku(q.so.deger) : null; return c.tur(q.so) === 'direnc' && !(r > 100); })) continue;
+    bacakYaz(c, bos.p, {
+      kod: 'T88', duzey: DUZEY.UYARI, baslik: 'Sigorta devreyi korumuyor: yük sigortadan önce alınmış',
+      neden: `${so.ref} (${so.deger}) sigortasının bir ucunda yalnız ${bos.u.slice(0, 4).map((q) => `${q.so.ref} (${q.so.deger})`).join(', ')} var; akım çeken parçalar (${[...new Set(dolu.u.filter((q) => !YUK_DEGIL.has(c.tur(q.so))).map((q) => q.so.ref))].slice(0, 5).join(', ')}) öbür uçta, yani girişle aynı hatta. Akım sigortadan geçmez.`,
+      duzeltme: 'Yükü sigortanın çıkış ucundaki hatta bağlayın; giriş hattında yalnız bağlayıcı ve sigorta kalsın.',
+    });
+  }
+}
+
+// ================================================================ T89: işlemsel yükselteçte giriş ile çıkış yer değiştirmiş
+function yukseltecGirisCikis(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const bl = c.tumBacaklar(so);
+    if (![5, 6, 8, 10, 14, 16].includes(bl.length)) continue;
+    const kanal = new Map();
+    for (const p of bl) {
+      const a = sadeAd(p.ad).replace(/−/g, '-'), m = /^(\d|[A-D])?_?(IN)?([+-]|OUT)$|^(IN|OUT)_?(\d|[A-D])?([+-])?$|^([+-])IN_?(\d|[A-D])?$/.exec(a);
+      if (!m) continue;
+      const no = m[1] ?? m[5] ?? m[8] ?? '', ne = /OUT/.test(a) ? 'cikis' : (m[3] ?? m[6] ?? m[7]);
+      if (!ne) continue;
+      const k = kanal.get(no) ?? kanal.set(no, {}).get(no); k[ne] = p;
+    }
+    for (const k of kanal.values()) {
+      if (!k.cikis?.hat || !k['+']?.hat || !k['-']?.hat || c.rayMi(k.cikis.hat)) continue;
+      const cu = uclar(c, k.cikis.hat).filter((q) => q.so.ref !== so.ref);
+      // Çıkış yalnız dirençlere gidiyor ve bu dirençlerin öbür uçları besleme, toprak ya da sinyal kaynağı; girişe geri dönen yok
+      if (cu.length < 2 || cu.some((q) => c.tur(q.so) !== 'direnc') || k.cikis.hat === k['-'].hat || k.cikis.hat === k['+'].hat) continue;
+      const o = cu.map((q) => c.karsiBacak(q)?.hat);
+      if (!o.some((h) => c.toprakMi(h)) || !o.some((h) => h && !c.toprakMi(h) && c.ray(h))) continue;
+      const g = [k['+'], k['-']].find((p) => !c.rayMi(p.hat) && !o.includes(p.hat) && uclar(c, p.hat).some((q) => q.so.ref !== so.ref && c.tur(q.so) === 'entegre' && ['input', 'bidirectional', 'passive'].includes(q.tur)) && !uclar(c, p.hat).some((q) => q.so.ref !== so.ref && ['output', 'tri_state'].includes(q.tur)));
+      if (!g) continue;
+      bacakYaz(c, k.cikis, {
+        kod: 'T89', duzey: DUZEY.UYARI, baslik: 'Yükselteç ya da karşılaştırıcının girişi ile çıkışı yer değiştirmiş görünüyor',
+        neden: `${bacakAdi(k.cikis)} çıkışı yalnız besleme ile toprak arasındaki dirençlere (${cu.map((q) => q.so.ref).join(', ')}) gidiyor; bu dirençler girişe bağlanan bir eşik gerilimi üretir. ${bacakAdi(g)} girişi ise "${hatGorunenAd(g.hat.ad)}" hattında başka entegrelerin girişlerini sürmesi beklenen yerde.`,
+        duzeltme: 'İki etiketi yer değiştirin: bölücü girişe, sürülecek hat çıkışa bağlanır.',
+      });
+    }
+  }
+}
+
+// ================================================================ T90: parçayı sürekli kapalı tutan denetim ucu
+const DUSUKTE_ETKIN = (ad) => /~\{[^}]+\}|^\/|#$|_[NB]$/.test(ad) || /^N(RST|RESET|SHDN|SLEEP|EN|OE|CE)$/i.test(ad);
+const CALISTIRMA = /^(EN|ENABLE|CHIP_?(EN|PU)|CH_PD|EN\/UVLO|ENA|EN\d)$/, DURDURMA = /^N?_?(RST|RESET|NRST|SHDN|SD|SHUTDOWN|SLEEP|SLP|STBY|STANDBY)(_?[NB]|#)?$/, SUSTURMA = /^N?_?(OE|EN|G|ENABLE)(_?[NB]|#)?$/;
+function kapaliBaglanan(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const bl = c.tumBacaklar(so);
+    if (bl.length < EN_AZ_BACAK) continue;
+    // Parça gerçekten kullanılıyor olmalı: beslemesi bağlı
+    if (!bl.some((p) => p.hat && c.ray(p.hat) && !c.toprakMi(p.hat))) continue;
+    for (const p of bl) {
+      if (!p.hat || !['input', 'bidirectional', 'passive', 'unspecified'].includes(p.tur)) continue;
+      const parcalar = p.ad.split('/').filter(Boolean), dusuk = DUSUKTE_ETKIN(p.ad), a = sadeAd(p.ad).replace(/^\//, '');
+      if (parcalar.length > 1 && !/^EN\/UVLO$/i.test(p.ad) && !p.ad.startsWith('/')) continue;      // iki görevli bacak
+      // Denetim ucu parçanın kendi besleme girişiyle aynı hattaysa hat adı yanıltıcıdır (eksi beslemeli regülatörde VSS gibi).
+      if (bl.some((q) => q !== p && q.hat === p.hat && /^(VIN|VI|IN|INPUT|PVIN|VCC|VDD|V\+)\d*$/.test(sadeAd(q.ad)))) { if (c.toprakMi(p.hat)) continue; }
+      const toprakta = c.toprakMi(p.hat), beslemede = !toprakta && c.ray(p.hat) && (c.gv(p.hat) === null || c.gv(p.hat) > 0);
+      let x = null;
+      if (toprakta && !dusuk && CALISTIRMA.test(a)) x = ['çalıştırma', 'toprağa bağlı; bu uç düşük seviyedeyken parça kapalıdır', 'Bacağı artı beslemeye (gerekirse dirençle) ya da denetleyiciye bağlayın.'];
+      else if (toprakta && dusuk && DURDURMA.test(a)) x = ['durdurma / sıfırlama', 'toprağa bağlı; düşük seviyede etkin olduğu için parça sürekli durdurulmuş kalır', 'Bacağı artı beslemeye çekin ya da denetleyiciye bağlayın.'];
+      else if (beslemede && dusuk && SUSTURMA.test(a)) x = ['etkinleştirme', `"${hatGorunenAd(p.hat.ad)}" beslemesine bağlı; düşük seviyede etkin olduğu için çıkışlar hiç açılmaz`, 'Bacağı toprağa ya da denetleyiciye bağlayın.'];
+      if (!x) continue;
+      bacakYaz(c, p, {
+        kod: 'T90', duzey: DUZEY.UYARI, baslik: 'Denetim ucu, parçayı sürekli kapalı tutacak seviyede',
+        neden: `${bacakAdi(p)} ${x[0]} ucu ${x[1]}.`, duzeltme: `${x[2]} Parça bilerek kapalı tutuluyorsa ya da belgesinde bu ucun seviyesi farklı yazıyorsa bir şey gerekmez.`,
+      });
+      break;
+    }
+  }
+}
+
+// ================================================================ T91: regülatörün girişi ile çıkışı aynı hatta
+function regulatorKopruleme(c) {
+  for (const so of c.bilesenler) {
+    const bl = c.tumBacaklar(so);
+    if (!['entegre', 'bilinmiyor'].includes(c.tur(so)) || bl.length < 3 || bl.length > 8) continue;
+    const bul = (re) => bl.filter((p) => p.hat && re.test(sadeAd(p.ad))), g = bul(/^(VI|VIN|IN|INPUT)$/), o = bul(/^(VO|VOUT|OUT|OUTPUT)$/), t = bul(/^(GND|VSS|ADJ|GND\/ADJ|ADJ\/GND)$/);
+    if (g.length !== 1 || !o.length || !t.length || o.some((p) => p.hat !== g[0].hat)) continue;
+    bacakYaz(c, g[0], {
+      kod: 'T91', duzey: DUZEY.HATA, baslik: 'Regülatörün girişi ile çıkışı aynı hatta',
+      neden: `${so.ref} (${so.deger}) girişi ve çıkışı "${hatGorunenAd(g[0].hat.ad)}" hattında birleşmiş. Parça devre dışı kalır; giriş gerilimi olduğu gibi çıkıştaki parçalara gider.`,
+      duzeltme: 'Çıkışı ayrı bir hatta alın; iki hatta aynı ad verilmişse birini düzeltin.',
+    });
+  }
+}
+
+// ================================================================ T93: ESP32'nin yalnız giriş olabilen uçları bir şeyi sürüyor
+function yalnizGirisUclari(c) {
+  for (const so of c.bilesenler) {
+    const k = kimlik(so);
+    if (c.tur(so) !== 'entegre' || !/ESP32/i.test(k) || /ESP32-?[SCHP]\d/i.test(k)) continue;
+    const l = [];
+    for (const p of c.tumBacaklar(so)) {
+      const m = adParcalari(p.ad).map((a) => /^(?:GPIO|IO|I|D|G)_?(3[4-9])$|^(SENSOR_V[PN]|VP|VN)$/.exec(a)).find(Boolean);
+      if (!m || !p.hat || c.rayMi(p.hat) || c.yazildi(p)) continue;
+      const u = uclar(c, p.hat).filter((q) => q.so.ref !== so.ref);
+      const otesi = u.flatMap((q) => { const h = c.tur(q.so) === 'direnc' ? c.karsiBacak(q)?.hat : null; return h && !c.rayMi(h) ? uclar(c, h).filter((x) => x.so.ref !== q.so.ref) : []; });
+      if (u.some((q) => ['output', 'tri_state', 'power_out', 'open_collector'].includes(q.tur) || ['anahtar', 'baglanti'].includes(c.tur(q.so)))) continue;
+      const hedef = [...u, ...otesi].find((q) => (c.tur(q.so) === 'mosfet' && /^G(ATE)?$/i.test(q.ad)) || (c.tur(q.so) === 'bjt' && /^B(ASE)?$/i.test(q.ad)))
+        ?? u.find((q) => c.tur(q.so) === 'entegre' && adParcalari(q.ad).some((a) => /^(SDA|SCL)\d?$/.test(a)))
+        ?? (u.length === 1 && c.tur(u[0].so) === 'entegre' && u[0].tur === 'input' ? u[0] : null) ?? (u.concat(otesi).find((q) => c.tur(q.so) === 'led') ?? null);
+      if (hedef) l.push({ p, hedef });
+    }
+    if (!l.length) continue;
+    bacakYaz(c, l[0].p, {
+      kod: 'T93', duzey: DUZEY.HATA, baslik: 'Yalnız giriş olabilen denetleyici ucu bir parçayı sürüyor',
+      neden: `${l.slice(0, 5).map((x) => `${bacakAdi(x.p)} → ${bacakAdi(x.hedef)}`).join('; ')}. ESP32'de GPIO34 – GPIO39 uçları çıkış olamaz ve içlerinde çekme direnci yoktur; bu uçlardan bir parça sürülemez, I²C de çalışmaz.`,
+      duzeltme: 'Bu hatları çıkış olabilen uçlara (ör. GPIO4, GPIO13, GPIO16 – GPIO33) taşıyın.',
+      kaynak: 'Espressif, ESP32 Series Datasheet, "Pin Overview": GPIO34 – GPIO39 yalnız giriştir (https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf)',
+    });
+  }
+}
+
+// ================================================================ T94: P kanallı MOSFET'in kapısı, kaynağından düşük gerilimli çıkışla sürülüyor
+const EN_AZ_KAPI_FARKI = 1.2;   // bu farkın üstünde çoğu P kanallı MOSFET tam kapanmaz
+function pKanalSurme(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'mosfet') continue;
+    const parca = transistorKutbu([so.deger]), simge = simgeKutbu(so);
+    if ((parca ?? simge) !== 'P' || (parca && simge && parca !== simge)) continue;
+    const bl = c.tumBacaklar(so), G = bl.find((p) => /^G(ATE)?$/i.test(p.ad)), S = bl.find((p) => /^S(OURCE)?$/i.test(p.ad));
+    const vS = S?.hat ? c.gv(S.hat) : null;
+    if (!G?.hat || !(vS > 0) || c.ray(G.hat)) continue;
+    const hatlar = [G.hat, ...uclar(c, G.hat).filter((p) => c.tur(p.so) === 'direnc' && direncOku(p.so.deger) <= 1000).map((p) => c.karsiBacak(p)?.hat).filter((h) => h && !c.ray(h))];
+    const u = hatlar.flatMap((h) => uclar(c, h)).filter((p) => p.so.ref !== so.ref);
+    if (u.some((p) => ['bjt', 'transistor', 'mosfet', 'diyot', 'zener', 'baglanti', 'anahtar'].includes(c.tur(p.so)))) continue;
+    const suren = u.filter((p) => c.tur(p.so) === 'entegre' && ['output', 'bidirectional', 'tri_state'].includes(p.tur));
+    if (suren.length !== 1) continue;
+    const v = new Set(c.tumBacaklar(suren[0].so).filter((p) => p.tur === 'power_in' && p.hat && c.gv(p.hat) > 0).map((p) => c.gv(p.hat)));
+    if (!v.size || vS - Math.max(...v) < EN_AZ_KAPI_FARKI) continue;
+    const vd = Math.max(...v);
+    bacakYaz(c, G, {
+      kod: 'T94', duzey: DUZEY.UYARI, baslik: 'P kanallı MOSFET kapanmıyor: kapısı kaynağından düşük gerilimle sürülüyor',
+      neden: `${so.ref} (${so.deger}) kaynağı ${c.hatYaz(S.hat)} hattında; kapısını ${bacakAdi(suren[0])} sürüyor ve bu çıkış en çok ${c.vY(vd)} verebilir. Kapı ile kaynak arasında ${c.vY(vS - vd)} kaldığı için MOSFET tam kapanmaz; ayrıca kapıdaki çekme direnci ${suren[0].so.ref} ucuna ${c.vY(vS)} taşır.`,
+      duzeltme: 'Kapıyı bir N kanallı MOSFET ya da NPN transistör üzerinden sürün; kapıdan kaynağa çekme direnci kalsın.',
+    });
+  }
+}
+
+// ================================================================ T95: birbirine sinyal gönderen iki bölümün toprağı ayrı
+function ayriTopraklar(c) {
+  const T = c.b.hatlar.filter((h) => c.toprakMi(h) && uclar(c, h).length > 1);
+  if (T.length < 2) return;
+  const no = new Map(T.map((h, i) => [h, i])), ata = T.map((_, i) => i), bul = (i) => (ata[i] === i ? i : (ata[i] = bul(ata[i])));
+  // İki toprağı birleştiren her parça (köprü, direnç, boncuk, ölçü direnci, transistör, toprağı iki uçlu entegre ya da bağlayıcı) ayrılığı bilinçli kılar.
+  for (const so of c.bilesenler) {
+    const g = [...new Set(c.tumBacaklar(so).filter((p) => no.has(p.hat)).map((p) => no.get(p.hat)))];
+    for (let i = 1; i < g.length; i++) ata[bul(g[i])] = bul(g[0]);
+  }
+  const topragi = (so) => { const g = new Set(c.tumBacaklar(so).filter((p) => no.has(p.hat)).map((p) => bul(no.get(p.hat)))); return g.size === 1 ? [...g][0] : null; };
+  const ciftler = new Map();
+  for (const h of c.b.hatlar) {
+    if (c.rayMi(h)) continue;
+    const l = uclar(c, h).filter((p) => ['entegre', 'mosfet', 'bjt', 'transistor'].includes(c.tur(p.so))).map((p) => ({ p, g: topragi(p.so) })).filter((x) => x.g !== null);
+    const a = l[0], b = l.find((x) => x.g !== a?.g);
+    if (!b) continue;
+    const k = [a.g, b.g].sort().join(), e = ciftler.get(k);
+    if (e) e.hatlar.push(h); else ciftler.set(k, { a, b, hatlar: [h] });
+  }
+  for (const { a, b, hatlar } of ciftler.values()) {
+    const ga = c.tumBacaklar(a.p.so).find((p) => no.has(p.hat)).hat, gb = c.tumBacaklar(b.p.so).find((p) => no.has(p.hat)).hat;
+    bacakYaz(c, b.p, {
+      kod: 'T95', duzey: DUZEY.UYARI, baslik: 'Aralarında sinyal olan iki bölümün toprağı birleşmiyor',
+      neden: `${a.p.so.ref} "${hatGorunenAd(ga.ad)}", ${b.p.so.ref} ise "${hatGorunenAd(gb.ad)}" toprağında; bu iki toprağı birleştiren hiçbir bağlantı yok. Aralarındaki ${hatlar.slice(0, 4).map((h) => `"${hatGorunenAd(h.ad)}"`).join(', ')} ${hatlar.length > 1 ? 'hatlarında' : 'hattında'} akımın dönüş yolu olmadığı için sinyal çalışmaz.`,
+      duzeltme: 'İki toprağı tek noktada birleştirin (köprü simgesi ya da 0 Ω direnç). Toprak adı yanlış yazılmışsa düzeltin.',
+    });
+  }
+}
+
+// ================================================================ T83: dört uçlu kristal kılıfı, iki uçlu simgeyle kullanılmış
+function dortUcluKristal(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'kristal' || !/crystal/i.test(so.kilif ?? '') || !/-4Pin/i.test(so.kilif)) continue;
+    const bl = c.tumBacaklar(so);
+    if (bl.length !== 2 || bl.map((p) => p.numara).sort().join() !== '1,2') continue;
+    const p = bl.find((x) => x.numara === '2');
+    if (!p.hat || c.rayMi(p.hat) || uclar(c, p.hat).length < 2) continue;
+    bacakYaz(c, p, {
+      kod: 'T83', duzey: DUZEY.HATA, baslik: 'Kristalin simgesi iki uçlu, kılıfı dört uçlu: sinyal gövde ucuna gidiyor',
+      neden: `${so.ref} (${so.deger}) kılıfı "${so.kilif}". Bu dört uçlu kristallerde kristal 1 ile 3 arasındadır, 2 ve 4 gövdedir (toprak). Simgedeki 2. uç "${hatGorunenAd(p.hat.ad)}" hattını gövde ucuna götürür; kart bu şemaya göre çizilirse kristal çalışmaz.`,
+      duzeltme: 'Simgeyi dört uçlu olanla değiştirin (KiCad\'de Device:Crystal_GND24): sinyaller 1 ve 3\'e, 2 ve 4 toprağa. Parçanızın belgesinde uçlar farklıysa ona uyun.',
+      kaynak: 'KiCad resmî kitaplığı, Device:Crystal_GND24 simgesi ve Crystal_SMD …-4Pin kılıfları: 1 ve 3 kristal, 2 ve 4 gövde.',
+    });
+  }
+}
+
+// ================================================================ T84: koşut bağlanan eş bağlayıcılardan yalnız birinde boş kalan uç
+const EN_AZ_ES = 3, EN_AZ_UC = 8, ORTAK_ORAN = 0.8;
+function esBaglayicilar(c) {
+  const obek = new Map();
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'baglanti') continue;
+    const bl = c.tumBacaklar(so); if (bl.length < EN_AZ_UC) continue;
+    const k = `${so.sembol.libId}|${so.kilif}|${bl.length}`; (obek.get(k) ?? obek.set(k, []).get(k)).push({ so, m: new Map(bl.map((p) => [p.numara, p])) });
+  }
+  const bosMu = (p) => !p.hat || uclar(c, p.hat).length < 2;
+  for (const l of obek.values()) {
+    if (l.length < EN_AZ_ES) continue;
+    // Uçların çoğunda bütün bağlayıcılar aynı hatta değilse bunlar bir veri yolunun yuvaları değildir.
+    const nolar = [...l[0].m.keys()], ortak = nolar.filter((n) => { const h = l.map((x) => x.m.get(n)?.hat); return h[0] && h.every((x) => x === h[0]) && uclar(c, h[0]).length >= l.length; });
+    if (ortak.length < nolar.length * ORTAK_ORAN || new Set(ortak.map((n) => l[0].m.get(n).hat)).size < EN_AZ_UC) continue;
+    for (const n of nolar) {
+      const p = l.map((x) => x.m.get(n)), bos = p.filter((x) => x && bosMu(x)), dolu = p.filter((x) => x && !bosMu(x));
+      if (bos.length !== 1 || dolu.length !== l.length - 1 || new Set(dolu.map((x) => x.hat)).size !== 1) continue;
+      bacakYaz(c, bos[0], {
+        kod: 'T84', duzey: bos[0].baglantiYok ? DUZEY.ONERI : DUZEY.UYARI, baslik: 'Eş bağlayıcılardan yalnız birinde bu uç bağlanmamış',
+        neden: `${dolu.map((x) => x.so.ref).join(', ')} bağlayıcılarının ${n}. ucu "${hatGorunenAd(dolu[0].hat.ad)}" hattında; aynı türden ${bos[0].so.ref} bağlayıcısında ise bu uç ${bos[0].baglantiYok ? '"bağlanmaz" diye işaretli' : 'boşta'}. Öbür uçlar bütün bağlayıcılarda ortak olduğu için bu hattın o yuvaya ulaşması unutulmuş olabilir.`,
+        duzeltme: `${bos[0].so.ref} bağlayıcısının ${n}. ucunu aynı hatta bağlayın. Bilerek boş bırakıldıysa bir şey yapmanız gerekmez.`,
+      });
+    }
+  }
+}
+
+// ================================================================ T85: ESP32 (ilk nesil) açılış ucu ve içinde çekme direnci olmayan girişler
+const ESP32_KAYNAK = 'Espressif, ESP32 Series Datasheet, "Strapping Pins" ve "Pin Overview" (https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf)';
+function esp32Acilis(c) {
+  for (const so of c.bilesenler) {
+    const k = kimlik(so);
+    if (c.tur(so) !== 'entegre' || !/ESP32/i.test(k) || /ESP32-?[SCHP]\d|WROVER/i.test(k)) continue;
+    for (const p of c.tumBacaklar(so)) {
+      if (!p.hat || c.rayMi(p.hat) || c.yazildi(p)) continue;
+      const adlar = adParcalari(p.ad), u = uclar(c, p.hat).filter((q) => q.so.ref !== so.ref), dir = u.filter((q) => c.tur(q.so) === 'direnc').map((q) => ({ so: q.so, h: c.karsiBacak(q)?.hat, r: direncOku(q.so.deger) }));
+      if (adlar.some((a) => /^((GPIO|IO|G|D)_?12|MTDI)$/.test(a))) {
+        const yukari = dir.find((x) => x.h && c.ray(x.h) && !c.toprakMi(x.h) && x.r > 0 && x.r <= 47000);
+        if (!yukari || dir.some((x) => x.h && c.toprakMi(x.h))) continue;
+        bacakYaz(c, p, {
+          kod: 'T85', duzey: DUZEY.UYARI, baslik: 'ESP32 açılış ucu GPIO12 yukarı çekilmiş',
+          neden: `${bacakAdi(p)}, ${yukari.so.ref} (${yukari.so.deger}) ile artı beslemeye çekilmiş. Bu uç açılışta yüksekse yonga belleğini 1,8 V ile besler; 3,3 V bellekli modüller (WROOM-32 gibi) açılmaz.`,
+          duzeltme: 'Direnci kaldırın ya da sinyali başka bir uca taşıyın. Bellek gerilimi yongada kalıcı olarak ayarlandıysa (eFuse) bir şey gerekmez.', kaynak: ESP32_KAYNAK,
+        });
+      } else if (adlar.some((a) => /^((GPIO|IO|G|D|I)_?3[4-9]|SENSOR_V[PN]|VP|VN)$/.test(a))) {
+        const anahtar = u.find((q) => c.tur(q.so) === 'anahtar');
+        if (!anahtar || dir.length || u.some((q) => !['anahtar', 'kondansator', 'testnoktasi', 'baglanti'].includes(c.tur(q.so)))) continue;
+        c.cekmesizGiris?.add(p.hat);
+        bacakYaz(c, p, {
+          kod: 'T85', duzey: u.some((q) => c.tur(q.so) === 'baglanti') ? DUZEY.ONERI : DUZEY.UYARI, baslik: 'Çekme direnci olmayan ESP32 girişi',
+          neden: `${bacakAdi(p)} yalnız ${anahtar.so.ref} anahtarına gidiyor ve hatta direnç yok. GPIO34 – GPIO39 uçlarının içinde çekme direnci yoktur, yazılımla da açılamaz; anahtar açıkken giriş rastgele değer okur.`,
+          duzeltme: 'Hatta dışarıdan bir çekme direnci (ör. 10 kΩ) ekleyin ya da içinde çekme direnci olan bir uca taşıyın.', kaynak: ESP32_KAYNAK,
+        });
+      }
+    }
+  }
+}
+
+return { tasarimAgKurallari };
+})();
+
 // ===== src/kitaplik_esle.mjs
 __m["src/kitaplik_esle.mjs"] = (function () {
 // Şemadaki parçayı KiCad kitaplığındaki kayıtla eşleştirir ve bacaklarını karşılaştırır.
@@ -8551,6 +9030,701 @@ const dikeyUcBacakli = (kilif) => kilifAilesi(kilif)?.aile === 'TO-92';
 return { cip, adParcalari, gorev, karsilastir, parcayiBul, dikeyUcBacakli };
 })();
 
+// ===== src/belge_bacaklari.mjs
+__m["src/belge_bacaklari.mjs"] = (function () {
+// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak belge/bacaklar_cin.json ve belge/bacaklar_modul.json (92 kayıt).
+// Üretici belgelerinden okunmuş bacak adları: KiCad kitaplığında bulunmayan yaygın parçalar ve hazır modüller.
+// Her kaydın belgesi, sürümü ve adresi yanındadır. degisir: üreticiden üreticiye sıra değişebilir, fark yalnız not edilir.
+/** @type {{ad:string, desen:RegExp, modul?:boolean, tekKilif?:boolean, degisir?:boolean, kiliflar:{ad:string, desen:RegExp, bacaklar:Record<string,string>}[], kaynak:string, url:string}[]} */
+const BELGELER = [
+  { ad: "TP4056", desen: new RegExp("(^|[^A-Z0-9])TP4056(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8 / ESOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "TEMP", "2": "PROG/ISET", "3": "GND", "4": "VCC/VIN", "5": "BAT", "6": "STDBY/~{STDBY}", "7": "CHRG/~{CHRG}", "8": "CE/EN"} }], kaynak: "NanJing Top Power ASIC Corp., TP4056X 1A 线性锂离子电池充电器 (DFRobot kopyası), REV_2.1, 2019-04-25, 引脚功能", url: "https://img.dfrobot.com.cn/wiki/none/c9d92075401b67037aa49613bbffbdb2.pdf" },
+  { ad: "TP4054", desen: new RegExp("(^|[^A-Z0-9])TP4054(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-5", desen: new RegExp("(T?SOT-?23-?5|SOT-?25|TSOT-?25)(?!\\d)", "i"), bacaklar: {"1": "CHRG/~{CHRG}", "2": "GND", "3": "BAT", "4": "VCC/VIN", "5": "PROG/ISET"} }], kaynak: "UMW (Youtai Semiconductor), TP4054, LCSC C668215, yazmıyor, 管脚描述", url: "https://github.com/a-v-s/datasheets/blob/master/battery/charger/sot-23-5/4054/TP4054_C668215.pdf" },
+  { ad: "TP5100", desen: new RegExp("(^|[^A-Z0-9])TP5100(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-16 4x4", desen: new RegExp("(QFN|DFN)-?16(?!\\d)", "i"), bacaklar: {"1": "VIN", "2": "LX/SW", "3": "LX/SW", "4": "VIN", "5": "VIN", "6": "PWR_ON-/~{PWR_ON}", "7": "GND", "8": "VS", "9": "BAT", "10": "VREG", "11": "TS", "12": "RTRICK", "13": "CS", "14": "STDBY/~{STDBY}", "15": "CHRG/~{CHRG}", "16": "VIN", "17": "GND"} }], kaynak: "NanJing Top Power ASIC Corp., TP5100 (İngilizce çeviri kopya), yazmıyor, Ordering Information / Package (s. 3, numaralı çizim; tipik devreyle aynı)", url: "https://github.com/ZakkyMas/Audio_Mixer_Wireless/blob/main/Datasheet/Datasheet-TP5100.pdf" },
+  { ad: "TP4057", desen: new RegExp("(^|[^A-Z0-9])TP4057(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "CHRG/~{CHRG}", "2": "GND", "3": "BAT", "4": "VCC/VIN", "5": "STDBY/~{STDBY}", "6": "PROG/ISET"} }], kaynak: "NanJing Top Power ASIC Corp., TP4057 (500mA Linear Li-Ion Battery Charger), REV_2.0, Package Description, Pin Description (s. 4)", url: "https://github.com/firefly/thirdparty-datasheets/blob/main/power/tp4057.pdf" },
+  { ad: "DW01A", desen: new RegExp("(^|[^A-Z0-9])DW01-?A(?![0-9])", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "OD/DO", "2": "CS/CSI", "3": "OC/CO", "4": "TD", "5": "VCC/VDD", "6": "GND/VSS"} }], kaynak: "Fortune Semiconductor, DW01A-DS-10_EN, REV. 1.0, Haziran 2009, 6. Pin Configuration", url: "https://github.com/firefly/thirdparty-datasheets/blob/main/power/dw01a.pdf" },
+  { ad: "FS8205A", desen: new RegExp("(^|[^A-Z0-9])FS8205A(?!\\d)", "i"), degisir: true, kiliflar: [{ ad: "TSSOP-8", desen: new RegExp("TSSOP-?8(?!\\d)", "i"), bacaklar: {"1": "D12/D/D1/D2", "2": "S1", "3": "S1", "4": "G1", "5": "G2", "6": "S2", "7": "S2", "8": "D12/D/D1/D2"} }, { ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "S1", "2": "D1/D2/D/D12", "3": "S2", "4": "G2", "5": "D1/D2/D/D12", "6": "G1"} }], kaynak: "Fortune Semiconductor, FS8205A-DS-12_EN, REV. 1.2, Ağustos 2009, 4. Pin Assignment (s. 3)", url: "https://github.com/mostovsky/datasheets/blob/master/VT_NM2_20V%406.0A%4025A%4025mOhm%404.5Vg__FS8205A__35mOhm%402.5Vg_TSSOP8_FORTUNE_6pages.pdf" },
+  { ad: "IP5306", desen: new RegExp("(^|[^A-Z0-9])IP5306(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "ESOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "VIN", "2": "LED1", "3": "LED2", "4": "LED3", "5": "KEY", "6": "BAT", "7": "SW/LX", "8": "VOUT", "9": "GND"} }], kaynak: "Injoinic, IP5306, V1.10 (2016), Pin Definition", url: "https://electrokit.com/upload/quick/12/91/662c_IP5306.pdf" },
+  { ad: "IP5328P", desen: new RegExp("(^|[^A-Z0-9])IP5328P(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-40", desen: new RegExp("QFN-?40(?!\\d)", "i"), bacaklar: {"1": "DPA2", "2": "CC1", "3": "CC2", "4": "DMC", "5": "DPC", "6": "DMB/SCK2", "7": "DPB/SDA2", "8": "VSYS", "9": "VSYS", "10": "NTC", "11": "L1/SCK1", "12": "L2/SDA1", "13": "L3/VSET", "14": "LX/SW", "15": "LX/SW", "16": "LX/SW", "17": "LX/SW", "18": "LX/SW", "19": "BST", "20": "LIGHT", "21": "RSET", "22": "VSYS", "23": "VSYS", "24": "VSP", "25": "VSN", "26": "KEY", "27": "VREG", "28": "BAT", "29": "AGND", "30": "VIN", "31": "VING", "32": "VBUS", "33": "VBUSG", "34": "VOUT2", "35": "VOUT2G", "36": "VOUT1G", "37": "VOUT1", "38": "DMA1", "39": "DPA1", "40": "DMA2", "41": "GND/EPAD"} }], kaynak: "Injoinic, IP5328P, V1.00, 1. Pin Definition (s. 3-4)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data2/IP5328P.pdf" },
+  { ad: "XL4015", desen: new RegExp("(^|[^A-Z0-9])XL4015(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "TO-263-5", desen: new RegExp("TO-?263-?5|D2PAK-?5", "i"), bacaklar: {"1": "GND", "2": "FB", "3": "SW", "4": "VC", "5": "VIN", "6": "SW"} }], kaynak: "XLSEMI, XL4015, Rev 1.5, Pin Configurations, Table 1 (s. 2)", url: "https://github.com/mostovsky/datasheets/blob/master/PWR_DCDC_5.0A_BUCK__XL4015__5A_180kHz%4047kHzmin_Buck_DC_8Vinmin_36Vinmax_1.25Voutmin_32Voutmax_TO263-5l_XLSEMI_10pages.pdf" },
+  { ad: "XL6009", desen: new RegExp("(^|[^A-Z0-9])XL6009(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "TO-263-5", desen: new RegExp("TO-?263-?5|D2PAK-?5", "i"), bacaklar: {"1": "GND", "2": "EN", "3": "SW", "4": "VIN", "5": "FB", "6": "SW"} }], kaynak: "XLSEMI, XL6009, Rev 1.0, Table 1 Pin Description", url: "https://www.mikrocontroller.net/attachment/344020/XL6009.pdf" },
+  { ad: "XL1509", desen: new RegExp("(^|[^A-Z0-9])XL1509(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "VIN", "2": "SW/OUTPUT", "3": "FB/FEEDBACK", "4": "EN/ON/OFF", "5": "GND", "6": "GND", "7": "GND", "8": "GND"} }], kaynak: "XLSEMI, XL1509, Rev 2.6, Pin Configurations, Table 1", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data3/XL1509-EN.pdf" },
+  { ad: "MT3608", desen: new RegExp("(^|[^A-Z0-9])MT3608(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "SW/LX", "2": "GND", "3": "FB", "4": "EN", "5": "IN/VIN", "6": "NC"} }], kaynak: "Aerosemi, MT3608, V1.0, Pin Description (s. 2)", url: "https://github.com/mostovsky/datasheets/blob/master/PWR_DCDC_2.0A_BOOST__MT3608__1.2MHz_28Vout_2Vinmin%4024Vinmax_80mOhm_SOT23-6l_AEROSEMI_pages.pdf" },
+  { ad: "MP1584EN", desen: new RegExp("(^|[^A-Z0-9])MP1584(EN)?(?!\\d)", "i"), kiliflar: [{ ad: "SOIC-8E", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "SW", "2": "EN", "3": "COMP", "4": "FB", "5": "GND", "6": "FREQ", "7": "VIN/IN", "8": "BST/BS", "9": "GND"} }], kaynak: "Monolithic Power Systems, MP1584, Rev. 1.0, Package Reference, Pin Functions", url: "https://github.com/mostovsky/datasheets/blob/master/PWR_DCDC_3.0A_BUCK__MP1584__100kHz%401.5MHz_4.5Vin%4028Vin_SO8E_r1.0_MP_17pages.pdf" },
+  { ad: "MP2307DN", desen: new RegExp("(^|[^A-Z0-9])MP2307(DN)?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOIC-8N (açık petli)", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "BS/BST", "2": "IN/VIN", "3": "SW", "4": "GND", "5": "FB", "6": "COMP", "7": "EN", "8": "SS", "9": "GND"} }], kaynak: "Monolithic Power Systems, MP2307, Rev. 1.9, Package Reference, Pin Functions", url: "https://github.com/reivax-boucoi/Datasheets/blob/master/MP23070_sync_step_down_converter.pdf" },
+  { ad: "SY8089", desen: new RegExp("(^|[^A-Z0-9])SY8089(?!\\d|A1)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-5", desen: new RegExp("(T?SOT-?23-?5|SOT-?25|TSOT-?25)(?!\\d)", "i"), bacaklar: {"1": "EN", "2": "GND", "3": "LX/SW", "4": "IN/VIN", "5": "FB"} }], kaynak: "Silergy, AN_SY8089/SY8089A, Rev. 0.9A, Pin tablosu", url: "https://static.chipdip.ru/lib/930/DOC012930027.pdf" },
+  { ad: "ME6211C33M5G", desen: new RegExp("(^|[^A-Z0-9])ME6211C\\d*M5", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-5", desen: new RegExp("(T?SOT-?23-?5|SOT-?25|TSOT-?25)(?!\\d)", "i"), bacaklar: {"1": "VIN", "2": "VSS/GND", "3": "CE/EN", "4": "NC", "5": "VOUT"} }], kaynak: "Microne (Nanjing Micro One), ME6211 Series, V24, Pin assignment, ME6211CXXG", url: "https://static.chipdip.ru/lib/463/DOC043463792.pdf" },
+  { ad: "HT7333-A", desen: new RegExp("(^|[^A-Z0-9])HT7333(?!\\d)", "i"), kiliflar: [{ ad: "SOT-89", desen: new RegExp("SOT-?89(?!-?5)", "i"), bacaklar: {"1": "GND/VSS", "2": "VIN", "3": "VOUT"} }], kaynak: "Holtek, HT73xx Series, Rev. 1.80, 2019-03-19, Pin Assignment, Pin Description", url: "https://static.chipdip.ru/lib/704/DOC043704740.pdf" },
+  { ad: "HT7833", desen: new RegExp("(^|[^A-Z0-9])HT7833(?!\\d)", "i"), kiliflar: [{ ad: "SOT-89", desen: new RegExp("SOT-?89(?!-?5)", "i"), bacaklar: {"1": "GND/VSS", "2": "VIN", "3": "VOUT"} }, { ad: "SOT-23-5", desen: new RegExp("(T?SOT-?23-?5|SOT-?25|TSOT-?25)(?!\\d)", "i"), bacaklar: {"1": "VIN", "2": "GND/VSS", "3": "CE/EN", "4": "NC", "5": "VOUT"} }], kaynak: "Holtek, HT78xx Series, 500mA TinyPower LDO, Rev. 1.50, 2019-04-03, Pin Description", url: "https://www.mikrocontroller.net/attachment/432409/HT78xx.pdf" },
+  { ad: "XC6206P332MR", desen: new RegExp("(^|[^A-Z0-9])XC6206P\\d{2}2?M", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "VSS/GND", "2": "VOUT", "3": "VIN"} }], kaynak: "Torex, XC6206 Series, ETR03005-009, 009, PIN ASSIGNMENT (s. 3)", url: "https://product.torexsemi.com/system/files/series/xc6206.pdf" },
+  { ad: "AMS1117", desen: new RegExp("(^|[^A-Z0-9])AMS1117(?!\\d)", "i"), kiliflar: [{ ad: "SOT-223", desen: new RegExp("SOT-?223", "i"), bacaklar: {"1": "GND/ADJ/GND/ADJ", "2": "VOUT/VO", "3": "VIN/VI", "4": "VOUT/TAB"} }], kaynak: "Advanced Monolithic Systems, AMS1117 (DS1117), yazmıyor, Pin Connections (s. 1)", url: "https://github.com/firefly/thirdparty-datasheets/blob/main/power/ams1117.pdf" },
+  { ad: "CH340C", desen: new RegExp("(^|[^A-Z0-9])CH340C(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-16", desen: new RegExp("(SOIC|SOP|SO)-?16(?!\\d)", "i"), bacaklar: {"1": "GND", "2": "TXD", "3": "RXD", "4": "V3", "5": "UD+/D+", "6": "UD-/D-", "7": "NC", "8": "OUT#/DTR1#", "9": "CTS#/~{CTS}", "10": "DSR#/~{DSR}", "11": "RI#/~{RI}", "12": "DCD#/~{DCD}", "13": "DTR#/~{DTR}", "14": "RTS#/~{RTS}", "15": "R232", "16": "VCC"} }], kaynak: "WCH (Nanjing Qinheng), CH340 Datasheet (CH340DS1), 3B, 4. Pin definitions, SOP16 sütunu", url: "https://github.com/Cale-Torino/CH340N/blob/main/manual/CH340DS1.PDF" },
+  { ad: "CH340K", desen: new RegExp("(^|[^A-Z0-9])CH340K(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "ESSOP-10", desen: new RegExp("(ESSOP|SSOP|HSSOP)-?10(?!\\d)", "i"), bacaklar: {"1": "UD+/D+", "2": "UD-/D-", "3": "GND", "4": "DTR#/~{DTR}", "5": "CTS#/~{CTS}", "6": "RTS#/~{RTS}", "7": "VCC", "8": "TXD", "9": "RXD", "10": "V3", "0": "GND/EPAD"} }], kaynak: "WCH (Nanjing Qinheng), CH340 Datasheet (CH340DS1), 3B, 4. Pin definitions, ESSOP10 sütunu", url: "https://github.com/Cale-Torino/CH340N/blob/main/manual/CH340DS1.PDF" },
+  { ad: "CH340N", desen: new RegExp("(^|[^A-Z0-9])CH340N(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "UD+/D+", "2": "UD-/D-", "3": "GND", "4": "RTS#/~{RTS}", "5": "VCC", "6": "TXD", "7": "RXD", "8": "V3"} }], kaynak: "WCH (Nanjing Qinheng), CH340 Datasheet (CH340DS1), 3B, 4. Pin definitions, SOP8 sütunu", url: "https://github.com/Cale-Torino/CH340N/blob/main/manual/CH340DS1.PDF" },
+  { ad: "CH343P", desen: new RegExp("(^|[^A-Z0-9])CH343P(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-16 3x3", desen: new RegExp("QFN-?16(?!\\d)", "i"), bacaklar: {"1": "VIO", "2": "GND", "3": "VDD5", "4": "TXD", "5": "RXD", "6": "V3", "7": "UD+/D+", "8": "UD-/D-", "9": "VBUS", "10": "ACT#/~{ACT}", "11": "DCD/~{DCD}", "12": "DTR/~{DTR}/TNOW", "13": "RTS/~{RTS}", "14": "DSR/~{DSR}", "15": "CTS/~{CTS}", "16": "RI/~{RI}", "0": "GND/EPAD"} }], kaynak: "WCH (Nanjing Qinheng), CH343 手册 (CH343DS1), 1E, 4、引脚, QFN16 sütunu", url: "https://github.com/uinika/UINIO-USB-UART-CH343/blob/main/References/CH343%20%E6%8A%80%E6%9C%AF%E6%89%8B%E5%86%8C.PDF" },
+  { ad: "CH224K", desen: new RegExp("(^|[^A-Z0-9])CH224K(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "ESSOP-10", desen: new RegExp("(ESSOP|SSOP|HSSOP)-?10(?!\\d)", "i"), bacaklar: {"1": "VDD", "2": "CFG2", "3": "CFG3", "4": "DP/D+", "5": "DM/D-", "6": "CC2", "7": "CC1", "8": "VBUS", "9": "CFG1", "10": "PG/~{PG}", "0": "GND/EPAD"} }], kaynak: "WCH (Nanjing Qinheng), CH224 手册1, V2.1, 表 4-2", url: "https://github.com/cad435/CH224Q_Arduino/blob/main/Datasheet/CH224A_Q_CN.pdf" },
+  { ad: "CH224A", desen: new RegExp("(^|[^A-Z0-9])CH224A(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "ESSOP-10", desen: new RegExp("(ESSOP|SSOP|HSSOP)-?10(?!\\d)", "i"), bacaklar: {"1": "VHV/VDD", "2": "CFG2/SCL/CFG2/SCL", "3": "CFG3/SDA/CFG3/SDA", "4": "DP/D+", "5": "DM/D-", "6": "CC2", "7": "CC1", "8": "VBUS", "9": "CFG1", "10": "PG/~{PG}", "0": "GND/EPAD"} }], kaynak: "WCH (Nanjing Qinheng), CH224 手册1, V2.1, 表 4-1", url: "https://github.com/cad435/CH224Q_Arduino/blob/main/Datasheet/CH224A_Q_CN.pdf" },
+  { ad: "CH32V003F4P6", desen: new RegExp("(^|[^A-Z0-9])CH32V003F4P", "i"), tekKilif: true, kiliflar: [{ ad: "TSSOP-20", desen: new RegExp("TSSOP-?20(?!\\d)", "i"), bacaklar: {"1": "PD4", "2": "PD5", "3": "PD6", "4": "PD7/NRST", "5": "PA1/OSCI", "6": "PA2/OSCO", "7": "VSS/GND", "8": "PD0", "9": "VDD/VCC", "10": "PC0", "11": "PC1", "12": "PC2", "13": "PC3", "14": "PC4", "15": "PC5", "16": "PC6", "17": "PC7", "18": "PD1/SWIO", "19": "PD2", "20": "PD3"} }], kaynak: "WCH (Nanjing Qinheng), CH32V003 数据手册 (CH32V003DS0), V1.2, 2.2 bacak tablosu, TSSOP20 sütunu (s. 11)", url: "https://github.com/SoCXin/CH32V003/blob/master/docs/CH32V003DS0.PDF" },
+  { ad: "PAM8403", desen: new RegExp("(^|[^A-Z0-9])PAM8403(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-16", desen: new RegExp("(SOIC|SOP|SO)-?16(?!\\d)", "i"), bacaklar: {"1": "+OUT_L/OUTL+", "2": "PGND", "3": "-OUT_L/OUTL-", "4": "PVDD", "5": "MUTE/~{MUTE}", "6": "VDD", "7": "INL", "8": "VREF", "9": "NC", "10": "INR", "11": "GND", "12": "SHND/SHDN/~{SHDN}", "13": "PVDD", "14": "-OUT_R/OUTR-", "15": "PGND", "16": "+OUT_R/OUTR+"} }], kaynak: "Diodes Incorporated, PAM8403 (DSxxxxx), Rev. 1-4, Kasım 2012, Pin Descriptions (s. 2)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data2/PAM8403.pdf" },
+  { ad: "NS4150", desen: new RegExp("(^|[^A-Z0-9])NS4150(?![0-9ABC])", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8 / MSOP-8", desen: new RegExp("(SOIC|SOP|SO|MSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "CTRL/SD", "2": "Bypass/BYPASS", "3": "INP/IN+", "4": "INN/IN-", "5": "VoN/VO-", "6": "VCC/VDD", "7": "GND", "8": "VoP/VO+"} }], kaynak: "Shenzhen Nsiway, NS4150 用户手册, V1.0, Mayıs 2011, Bacak tablosu", url: "https://dl.espressif.com/dl/schematics/NS4150B.pdf" },
+  { ad: "TM1637", desen: new RegExp("(^|[^A-Z0-9])TM1637(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-20 / DIP-20", desen: new RegExp("(SOIC|SOP|SO|DIP|PDIP)-?20(?!\\d)", "i"), bacaklar: {"1": "GND", "2": "SEG1/KS1/SG1", "3": "SEG2/KS2/SG2", "4": "SEG3/KS3/SG3", "5": "SEG4/KS4/SG4", "6": "SEG5/KS5/SG5", "7": "SEG6/KS6/SG6", "8": "SEG7/KS7/SG7", "9": "SEG8/KS8/SG8", "10": "GRID6", "11": "GRID5", "12": "GRID4", "13": "GRID3", "14": "GRID2", "15": "GRID1", "16": "VDD/VCC", "17": "DIO", "18": "CLK", "19": "K1", "20": "K2"} }], kaynak: "Titan Micro Electronics, TM1637 LED Drive Control Special Circuit, V2.4, Pin information, Pin functions", url: "https://github.com/jasonacox/TM1637TinyDisplay/blob/master/docs/TM1637.pdf" },
+  { ad: "TM1638", desen: new RegExp("(^|[^A-Z0-9])TM1638(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-28", desen: new RegExp("(SOIC|SOP|SO)-?28(?!\\d)", "i"), bacaklar: {"1": "K1", "2": "K2", "3": "K3", "4": "VDD/VCC", "5": "SEG1/KS1/SEG1", "6": "SEG2/KS2/SEG2", "7": "SEG3/KS3/SEG3", "8": "SEG4/KS4/SEG4", "9": "SEG5/KS5/SEG5", "10": "SEG6/KS6/SEG6", "11": "SEG7/KS7/SEG7", "12": "SEG8/KS8/SEG8", "13": "SEG9", "14": "SEG10", "15": "VDD/VCC", "16": "GRID8", "17": "GRID7", "18": "GND", "19": "GRID6", "20": "GRID5", "21": "GRID4", "22": "GRID3", "23": "GRID2", "24": "GRID1", "25": "GND", "26": "DIO", "27": "CLK", "28": "STB"} }], kaynak: "Titan Micro Electronics, TM1638 (İngilizce çeviri kopya), yazmıyor, 3. The pin definitions", url: "https://github.com/rjbatista/tm1638-library/blob/master/TM1638en.pdf" },
+  { ad: "TM1650", desen: new RegExp("(^|[^A-Z0-9])TM1650(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-16 / DIP-16", desen: new RegExp("(SOIC|SOP|SO|DIP|PDIP)-?16(?!\\d)", "i"), bacaklar: {"1": "DIG1", "2": "CLK/SCL", "3": "DAT/SDA", "4": "GND", "5": "DIG2", "6": "DIG3", "7": "DIG4", "8": "A/KI1/A/KI1", "9": "B/KI2/B/KI2", "10": "VCC/VDD", "11": "C/KI3/C/KI3", "12": "D/KI4/D/KI4", "13": "E/KI5/E/KI5", "14": "F/KI6/F/KI6", "15": "G/KI7/G/KI7", "16": "DP/KP/DP/KP"} }], kaynak: "Titan Micro Electronics, TM1650 LED 驱动控制专用电路, V2.1, 三、管脚定义; 四、管脚功能定义", url: "https://github.com/allenchak/TM1650_STM8/blob/master/datasheets/TM1650_V2.1.pdf" },
+  { ad: "74HC595", desen: new RegExp("(^|[^A-Z0-9])(SN|CD|MC|M)?74HCT?595", "i"), kiliflar: [{ ad: "SO-16 / TSSOP-16", desen: new RegExp("(SOIC|SOP|SO|TSSOP)-?16(?!\\d)", "i"), bacaklar: {"1": "Q1/QB", "2": "Q2/QC", "3": "Q3/QD", "4": "Q4/QE", "5": "Q5/QF", "6": "Q6/QG", "7": "Q7/QH", "8": "GND", "9": "Q7S/QH'/~{QH}", "10": "MR/~{MR}/~{SRCLR}", "11": "SHCP/SRCLK", "12": "STCP/RCLK", "13": "OE/~{OE}", "14": "DS/SER", "15": "Q0/QA", "16": "VCC"} }], kaynak: "Nexperia, 74HC595; 74HCT595, Rev. 12, 2024-03-20, 6.2 Pin description, Table 2", url: "https://assets.nexperia.com/documents/data-sheet/74HC_HCT595.pdf" },
+  { ad: "HX711", desen: new RegExp("(^|[^A-Z0-9])HX711(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-16", desen: new RegExp("(SOIC|SOP|SO)-?16(?!\\d)", "i"), bacaklar: {"1": "VSUP", "2": "BASE", "3": "AVDD", "4": "VFB", "5": "AGND", "6": "VBG", "7": "INA-/INNA", "8": "INA+/INPA", "9": "INB-/INNB", "10": "INB+/INPB", "11": "PD_SCK/SCK", "12": "DOUT", "13": "XO", "14": "XI", "15": "RATE", "16": "DVDD"} }], kaynak: "Avia Semiconductor, HX711 24-Bit ADC for Weigh Scales, yazmıyor, Pin Description, Table 1", url: "https://cdn.sparkfun.com/datasheets/Sensors/ForceFlex/hx711_english.pdf" },
+  { ad: "XPT2046", desen: new RegExp("(^|[^A-Z0-9])XPT2046(?!\\d)", "i"), kiliflar: [{ ad: "TSSOP-16", desen: new RegExp("TSSOP-?16(?!\\d)", "i"), bacaklar: {"1": "VCC", "2": "XP/X+", "3": "YP/Y+", "4": "XN/X-", "5": "YN/Y-", "6": "GND", "7": "VBAT", "8": "AUX", "9": "VREF", "10": "IOVDD", "11": "PENIRQ/~{PENIRQ}", "12": "DOUT", "13": "BUSY", "14": "DIN", "15": "CS/~{CS}", "16": "DCLK/CLK"} }, { ad: "QFN-16", desen: new RegExp("QFN-?16(?!\\d)", "i"), bacaklar: {"1": "BUSY", "2": "DIN", "3": "CS/~{CS}", "4": "DCLK/CLK", "5": "VCC", "6": "XP/X+", "7": "YP/Y+", "8": "XN/X-", "9": "YN/Y-", "10": "GND", "11": "VBAT", "12": "AUX", "13": "VREF", "14": "IOVDD", "15": "PENIRQ/~{PENIRQ}", "16": "DOUT"} }], kaynak: "Shenzhen Xptek, XPT2046 Touch Screen Controller, 2007.5, Table 3 Pin Description", url: "https://www.buydisplay.com/download/ic/XPT2046.pdf" },
+  { ad: "TTP223-BA6", desen: new RegExp("(^|[^A-Z0-9])TTP223-?B(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "Q/OUT", "2": "VSS/GND", "3": "I/IN", "4": "AHLB", "5": "VDD/VCC", "6": "TOG"} }], kaynak: "Tontek, TTP223, Ver 1.0, 2008-04-07, TTP223-BA6 Package Configuration (s. 9)", url: "https://github.com/reivax-boucoi/Datasheets/blob/master/TTP223_capacitive_touch.pdf" },
+  { ad: "PT4115", desen: new RegExp("(^|[^A-Z0-9])PT4115(?!\\d)", "i"), kiliflar: [{ ad: "SOT-89-5", desen: new RegExp("SOT-?89-?5", "i"), bacaklar: {"1": "SW", "2": "GND", "3": "DIM", "4": "CSN", "5": "VIN/IN", "6": "GND"} }, { ad: "ESOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "CSN", "2": "VIN/IN", "3": "SW", "4": "NC", "5": "NC", "6": "GNDP/GND", "7": "GNDA/GND", "8": "DIM", "9": "GND"} }], kaynak: "CR PowTech, PT4115_DS, Rev EN_2.9, Pin Assignment, Pin Descriptions (s. 2)", url: "https://github.com/bklemencz/PT4115_CWW_Driver/blob/master/Docs/PT4115E.pdf" },
+  { ad: "SGM3157", desen: new RegExp("(^|[^A-Z0-9])SGM3157(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SC70-6", desen: new RegExp("(SC-?70-?6|SOT-?363)", "i"), bacaklar: {"1": "NO", "2": "GND", "3": "NC", "4": "COM", "5": "V+/VCC", "6": "IN/SEL"} }], kaynak: "SG Micro, SGM3157 (SGM3157YC6), yazmıyor, Pin Description", url: "https://github.com/DJ027X/datasheets/blob/master/SGM3157YC6.pdf" },
+  { ad: "LTH7R", desen: new RegExp("(^|[^A-Z0-9])(LTH7R?(?![A-Z0-9])|LTC4054)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-5", desen: new RegExp("(T?SOT-?23-?5|SOT-?25|TSOT-?25)(?!\\d)", "i"), bacaklar: {"1": "CHRG/~{CHRG}", "2": "GND", "3": "BAT", "4": "VCC/VIN", "5": "PROG/ISET"} }], kaynak: "Linear Technology, LTC4054-4.2/LTC4054X-4.2, yazmıyor, Package/Order Information (s. 2)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data2/LTH7B_LTC4054.pdf" },
+  { ad: "JW5026", desen: new RegExp("(^|[^A-Z0-9])JW5026(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23-6", desen: new RegExp("(T?SOT-?23-?6|SOT-?26|TSOT-?26)(?!\\d)", "i"), bacaklar: {"1": "BST/BS", "2": "GND", "3": "FB", "4": "EN", "5": "VIN/IN", "6": "SW/LX"} }], kaynak: "JoulWatt, JW5026, LCSC C185109, Rev. 0.94, Pin Configuration, Pin Description", url: "https://github.com/a-v-s/datasheets/blob/master/switching_regulator/1810010620_JoulWatt-Tech-JW5026_C185109.pdf" },
+  { ad: "EG2132", desen: new RegExp("(^|[^A-Z0-9])EG2132(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "VCC/Vcc", "2": "HIN", "3": "LIN", "4": "GND/COM", "5": "LO", "6": "VS", "7": "HO", "8": "VB"} }], kaynak: "EGmicro (Yijing), EG2132, LCSC C480660 (Almanca çeviri kopya), V1.0, 2017-10-10, Bacak tablosu", url: "https://www.mikrocontroller.net/attachment/634050/2001071338_EG-Micro-EG2132_C480660.zh-CN.de.pdf" },
+  { ad: "IR2104", desen: new RegExp("(^|[^A-Z0-9])IR2104(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOIC-8 / PDIP-8", desen: new RegExp("(SOIC|SOP|SO|DIP|PDIP)-?8(?!\\d)", "i"), bacaklar: {"1": "VCC", "2": "IN", "3": "SD/~{SD}", "4": "COM/GND", "5": "LO", "6": "VS", "7": "HO", "8": "VB"} }], kaynak: "International Rectifier, IR2104(S) & (PbF), PD60046-S, S, Lead Assignments (s. 4)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data2/ir2104.pdf" },
+  { ad: "L9110S", desen: new RegExp("(^|[^A-Z0-9])L9110S?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "OA", "2": "VCC", "3": "VCC", "4": "OB", "5": "GND", "6": "IA", "7": "IB", "8": "GND"} }], kaynak: "ASIC (www.asic.net.cn), L9110 Motor control driver chip, yazmıyor, Pin definitions", url: "https://github.com/InfoLabO/datasheets/blob/master/transistor/L9110-HBridge.pdf" },
+  { ad: "TB6612FNG", desen: new RegExp("(^|[^A-Z0-9])TB6612FNG(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SSOP-24", desen: new RegExp("(SSOP|TSSOP)-?24(?!\\d)", "i"), bacaklar: {"1": "AO1/A01", "2": "AO1/A01", "3": "PGND1/GND", "4": "PGND1/GND", "5": "AO2/A02", "6": "AO2/A02", "7": "BO2/B02", "8": "BO2/B02", "9": "PGND2/GND", "10": "PGND2/GND", "11": "BO1/B01", "12": "BO1/B01", "13": "VM2/VM", "14": "VM3/VM", "15": "PWMB", "16": "BIN2", "17": "BIN1", "18": "GND", "19": "STBY", "20": "VCC/Vcc", "21": "AIN1", "22": "AIN2", "23": "PWMA", "24": "VM1/VM"} }], kaynak: "Toshiba, TB6612FNG Driver IC for Dual DC motor, 2007-06-30, Pin Functions (s. 2)", url: "https://cdn.sparkfun.com/datasheets/Robotics/TB6612FNG.pdf" },
+  { ad: "DRV8833", desen: new RegExp("(^|[^A-Z0-9])DRV8833(?!\\d)", "i"), kiliflar: [{ ad: "HTSSOP-16 (PWP)", desen: new RegExp("(HTSSOP|TSSOP)-?16(?!\\d)", "i"), bacaklar: {"1": "nSLEEP/~{SLEEP}", "2": "AOUT1", "3": "AISEN/ISENA", "4": "AOUT2", "5": "BOUT2", "6": "BISEN/ISENB", "7": "BOUT1", "8": "nFAULT/~{FAULT}", "9": "BIN1", "10": "BIN2", "11": "VCP", "12": "VM", "13": "GND", "14": "VINT", "15": "AIN2", "16": "AIN1", "17": "GND"} }], kaynak: "Texas Instruments, DRV8833, SLVSAR1E, E, Temmuz 2015, Pin Functions, HTSSOP/TSSOP sütunu", url: "https://www.ti.com/lit/ds/symlink/drv8833.pdf" },
+  { ad: "TMC2209", desen: new RegExp("(^|[^A-Z0-9])TMC2209(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-28", desen: new RegExp("QFN-?28(?!\\d)", "i"), bacaklar: {"1": "OB2", "2": "ENN/EN/~{EN}", "3": "GND", "4": "CPO", "5": "CPI", "6": "VCP", "7": "SPREAD", "8": "5VOUT", "9": "MS1_AD0/MS1/AD0", "10": "MS2_AD1/MS2/AD1", "11": "DIAG", "12": "INDEX", "13": "CLK", "14": "PDN_UART/PDN", "15": "VCC_IO/VIO", "16": "STEP", "17": "VREF", "18": "GND", "19": "DIR", "20": "STDBY", "21": "OA2", "22": "VS/VM", "23": "BRA", "24": "OA1", "25": "NC", "26": "OB1", "27": "BRB", "28": "VS/VM", "29": "GND"} }], kaynak: "Trinamic / Analog Devices, TMC2209 Datasheet, Rev. 1.09, 2023-02-16, 2.2 Signal Descriptions", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf" },
+  { ad: "MFRC522", desen: new RegExp("(^|[^A-Z0-9])(MF)?RC522(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "HVQFN-32", desen: new RegExp("QFN-?32(?!\\d)", "i"), bacaklar: {"1": "I2C", "2": "PVDD", "3": "DVDD", "4": "DVSS", "5": "PVSS", "6": "NRSTPD/RST", "7": "MFIN", "8": "MFOUT", "9": "SVDD", "10": "TVSS", "11": "TX1", "12": "TVDD", "13": "TX2", "14": "TVSS", "15": "AVDD", "16": "VMID", "17": "RX", "18": "AVSS", "19": "AUX1", "20": "AUX2", "21": "OSCIN", "22": "OSCOUT", "23": "IRQ", "24": "SDA/NSS/RX", "25": "D1/ADR_5", "26": "D2/ADR_4", "27": "D3/ADR_3", "28": "D4/ADR_2", "29": "D5/SCK/ADR_1/DTRQ", "30": "D6/MOSI/ADR_0/MX", "31": "D7/MISO/SCL/TX", "32": "EA"} }], kaynak: "NXP, MFRC522 Product data sheet, 112139, Rev. 3.9, 2016-04-27, 7.1 Pin description, Table 3", url: "https://www.nxp.com/docs/en/data-sheet/MFRC522.pdf" },
+  { ad: "SI4703", desen: new RegExp("(^|[^A-Z0-9])SI470[23](?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-20 3x3", desen: new RegExp("QFN-?20(?!\\d)", "i"), bacaklar: {"1": "NC", "2": "FMIP", "3": "RFGND", "4": "GND", "5": "RST/~{RST}", "6": "SEN/~{SEN}", "7": "SCLK", "8": "SDIO", "9": "RCLK", "10": "VIO", "11": "VD", "12": "GND", "13": "ROUT", "14": "LOUT", "15": "GND", "16": "VA", "17": "GPIO3", "18": "GPIO2", "19": "GPIO1", "20": "NC", "21": "GND"} }], kaynak: "Silicon Laboratories, Si4702/03-C19, Rev. 1.1, 7. Pin Descriptions", url: "https://github.com/mkhuthir/Si4703/blob/master/docs/Si4702%2003-C19%20Datasheet.pdf" },
+  { ad: "RDA5807M", desen: new RegExp("(^|[^A-Z0-9])RDA5807M(?![PS])", "i"), tekKilif: true, kiliflar: [{ ad: "MSOP-10", desen: new RegExp("(MSOP|VSSOP)-?10(?!\\d)", "i"), bacaklar: {"1": "GND", "2": "FMIN/FMIP", "3": "GND", "4": "SCLK/SCL", "5": "SDIO/SDA", "6": "RCLK", "7": "VDD/VCC", "8": "GND", "9": "ROUT", "10": "LOUT"} }], kaynak: "RDA Microelectronics, RDA5807M, Rev. 1.8, Ağustos 2014, 7 Pins Description, Figure 7-1 / Table 7-1 (s. 14)", url: "https://github.com/a-v-s/datasheets/blob/master/fm/Receiver/RDA5807M.pdf" },
+  { ad: "QN8027", desen: new RegExp("(^|[^A-Z0-9])QN8027(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "MSOP-10", desen: new RegExp("(MSOP|VSSOP)-?10(?!\\d)", "i"), bacaklar: {"1": "XTAL2", "2": "XTAL1", "3": "VCC/VDD", "4": "GND", "5": "RFO", "6": "SCL", "7": "SDA", "8": "VIO", "9": "ARI", "10": "ALI"} }], kaynak: "Quintic, QN8027, Rev 1.1, 2010-04, 2 Pin Assignments, Table 1", url: "https://github.com/lenge31/QN8027_driver_hal_service_app/blob/master/QN8027_datasheet.pdf" },
+  { ad: "ES8388", desen: new RegExp("(^|[^A-Z0-9])ES8388(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-28", desen: new RegExp("QFN-?28(?!\\d)", "i"), bacaklar: {"1": "MCLK", "2": "DVDD", "3": "PVDD", "4": "DGND", "5": "SCLK/BCLK", "6": "DSDIN", "7": "LRCK/LRCLK", "8": "ASDOUT", "9": "NC", "10": "VREF", "11": "ROUT1", "12": "LOUT1", "13": "HPGND", "14": "ROUT2", "15": "LOUT2", "16": "HPVDD", "17": "AVDD", "18": "AGND", "19": "ADCVREF", "20": "VMID", "21": "RIN2", "22": "LIN2", "23": "RIN1", "24": "LIN1", "25": "NC", "26": "CE/AD0", "27": "CDATA/SDA", "28": "CCLK/SCL"} }], kaynak: "Everest Semiconductor, ES8388 Low Power Stereo Audio CODEC, Revision 5.0, Temmuz 2018, Bacak tablosu", url: "https://www.armdesigner.com/download/ES8388_datasheet.pdf" },
+  { ad: "WM8960", desen: new RegExp("(^|[^A-Z0-9])WM8960(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-32", desen: new RegExp("QFN-?32(?!\\d)", "i"), bacaklar: {"1": "MICBIAS", "2": "LINPUT3/JD2/LINPUT3", "3": "LINPUT2", "4": "LINPUT1", "5": "RINPUT1", "6": "RINPUT2", "7": "RINPUT3/JD3/RINPUT3", "8": "DCVDD", "9": "DGND", "10": "DBVDD", "11": "MCLK", "12": "BCLK", "13": "DACLRC", "14": "DACDAT", "15": "ADCLRC/GPIO1/ADCLRC/GPIO1", "16": "ADCDAT", "17": "SCLK", "18": "SDIN", "19": "SPK_RN", "20": "SPKGND2", "21": "SPKVDD2", "22": "SPK_RP", "23": "SPK_LN", "24": "SPKGND1", "25": "SPK_LP", "26": "SPKVDD1", "27": "VMID", "28": "AGND", "29": "HP_R", "30": "OUT3", "31": "HP_L", "32": "AVDD", "33": "GND_PADDLE/GND"} }], kaynak: "Wolfson / Cirrus Logic, WM8960, Rev 4.2, Ağustos 2013, Pin Description (s. 4)", url: "https://github.com/sparkfun/SparkFun_Audio_Codec_Breakout_WM8960/blob/main/Documents/WM8960_datasheet_v4.2.pdf" },
+  { ad: "LMV358", desen: new RegExp("(^|[^A-Z0-9])LMV358(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOIC-8 / VSSOP-8 / TSSOP-8", desen: new RegExp("(SOIC|SOP|SO|VSSOP|MSOP|TSSOP)-?8(?!\\d)", "i"), bacaklar: {"1": "OUT/1OUT/OUT1", "2": "1IN-/IN1-", "3": "1IN+/IN1+", "4": "GND/V-/VEE", "5": "2IN+/IN2+", "6": "2IN-/IN2-", "7": "2OUT/OUT2", "8": "VCC+/V+/VCC"} }], kaynak: "Texas Instruments, LMV3xx, SLOS263Y, Y, Ağustos 2023, Table 5-1 Pin Functions: LMV358", url: "https://www.ti.com/lit/ds/symlink/lmv358.pdf" },
+  { ad: "CJQ4953", desen: new RegExp("(^|[^A-Z0-9])CJQ4953", "i"), tekKilif: true, kiliflar: [{ ad: "SOP-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "S1", "2": "G1", "3": "S2", "4": "G2", "5": "D2", "6": "D2", "7": "D1", "8": "D1"} }], kaynak: "JCET (Changjiang), CJQ4953, G, Mart 2016, Equivalent Circuit (s. 1, numaralı çizim)", url: "https://github.com/mostovsky/datasheets/blob/master/VT_PM2_-30V%40-5A__CJQ4953__0.06Ohm%40-10Vg%404.9A_0.09Ohm%40-4.5Vg%403.7A_JCET_5pages.pdf" },
+  { ad: "AO4407A", desen: new RegExp("(^|[^A-Z0-9])AO4407A?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOIC-8", desen: new RegExp("(SOIC|SOP|SO|HSOP|ESOP)-?8(?!\\d)", "i"), bacaklar: {"1": "S", "2": "S", "3": "S", "4": "G", "5": "D", "6": "D", "7": "D", "8": "D"} }], kaynak: "Alpha & Omega Semiconductor, AO4407A, Rev 3, SOIC-8 Top View (s. 1)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data1/AO4407A.pdf" },
+  { ad: "AO3400A", desen: new RegExp("(^|[^A-Z0-9])AO3400A?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "G", "2": "S", "3": "D"} }], kaynak: "Alpha & Omega Semiconductor, AO3400A, Rev 3, Aralık 2011, SOT23 Top View (s. 1)", url: "https://github.com/fdmxfarhan/datasheets/blob/main/AO3400A.pdf" },
+  { ad: "AO3401A", desen: new RegExp("(^|[^A-Z0-9])AO3401A?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "G", "2": "S", "3": "D"} }], kaynak: "Alpha & Omega Semiconductor, AO3401, Rev 6.1, Şubat 2024, SOT23 Top View (s. 1)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data1/AO3401.pdf" },
+  { ad: "SI2302", desen: new RegExp("(^|[^A-Z0-9])SI2302(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "G/GATE", "2": "S/SOURCE", "3": "D/DRAIN"} }], kaynak: "Micro Commercial Components (MCC), SI2302, Rev. 4-1, 2022-12-22, SOT-23 çizimi yanındaki bacak listesi", url: "https://www.mccsemi.com/pdf/products/SI2302(SOT-23).pdf" },
+  { ad: "S8050", desen: new RegExp("(^|[^A-Z0-9])(MMBT)?S8050(?!\\d)|(^|[^A-Z0-9])J3Y(?![A-Z0-9])", "i"), kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "B/BASE", "2": "E/EMITTER", "3": "C/COLLECTOR"} }, { ad: "TO-92", desen: new RegExp("TO-?92", "i"), bacaklar: {"1": "E/EMITTER", "2": "B/BASE", "3": "C/COLLECTOR"} }], kaynak: "BL Galaxy Electrical, S8050, BL/SSSTC079, Rev. A, SOT-23 çizimi (s. 1, numaralı)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data2/J3Y_s8050.pdf" },
+  { ad: "S8550", desen: new RegExp("(^|[^A-Z0-9])(MMBT)?S8550(?!\\d)|(^|[^A-Z0-9])2TY(?![A-Z0-9])", "i"), kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "B/BASE", "2": "E/EMITTER", "3": "C/COLLECTOR"} }], kaynak: "Shenzhen Koo Chin Electronics, S8550, yazmıyor, SOT-23 bacak listesi (s. 1)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data1/2TY_S8550.pdf" },
+  { ad: "SS8550", desen: new RegExp("(^|[^A-Z0-9])(MMBT)?SS8550(?!\\d)", "i"), kiliflar: [{ ad: "SOT-23", desen: new RegExp("(SOT-?23-?3|SOT-?23(?![-0-9])|TO-?236)", "i"), bacaklar: {"1": "B/BASE", "2": "E/EMITTER", "3": "C/COLLECTOR"} }], kaynak: "BL Galaxy Electrical, SS8550, BL/SSSTC087, Rev. A, SOT-23 çizimi (s. 1, numaralı)", url: "https://github.com/taufiksarif/Datasheet/blob/main/Data3/Y2_SS8550%20sot23.pdf" },
+  { ad: "INMP441", desen: new RegExp("(^|[^A-Z0-9])INMP441(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "LGA-9", desen: new RegExp("(LGA|INMP441|InvenSense|MEMS)", "i"), bacaklar: {"1": "SCK", "2": "SD", "3": "WS", "4": "L/R/LR", "5": "GND", "6": "GND", "7": "VDD", "8": "CHIPEN/EN", "9": "GND"} }], kaynak: "InvenSense / TDK, DS-INMP441-00, 1.1, 2014-05-21, Table 6 Pin Function Descriptions", url: "https://microcontroller-course.web.cern.ch/Project_Material/resources/INMP441.pdf" },
+  { ad: "MAX98357A", desen: new RegExp("(^|[^A-Z0-9])MAX98357[AB]?(?!\\d)", "i"), kiliflar: [{ ad: "TQFN-16", desen: new RegExp("QFN-?16(?!\\d)", "i"), bacaklar: {"1": "DIN", "2": "GAIN_SLOT/GAIN", "3": "GND", "4": "SD_MODE/SD/~{SD_MODE}", "5": "NC", "6": "NC", "7": "VDD", "8": "VDD", "9": "OUTP/OUT+", "10": "OUTN/OUT-", "11": "GND", "12": "NC", "13": "NC", "14": "LRCLK/LRC", "15": "GND", "16": "BCLK", "17": "EP/GND"} }], kaynak: "Analog Devices / Maxim, MAX98357A/MAX98357B, 19-6779, Rev. 16, 2/26, Pin Description (s. 15), TQFN sütunu", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/max98357a-max98357b.pdf" },
+  { ad: "SHT30-DIS", desen: new RegExp("(^|[^A-Z0-9])SHT3[015](?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "DFN-8", desen: new RegExp("(DFN-?8(?!\\d)|Sensirion)", "i"), bacaklar: {"1": "SDA", "2": "ADDR", "3": "ALERT", "4": "SCL", "5": "VDD", "6": "nRESET/~{RESET}", "7": "R", "8": "VSS/GND"} }], kaynak: "Sensirion, Datasheet SHT3x-DIS, Version 6, Şubat 2019, 3 Pin Assignment, Table 7 (s. 8)", url: "https://github.com/a-v-s/datasheets/blob/master/humidity/SHT3x.pdf" },
+  { ad: "AHT20", desen: new RegExp("(^|[^A-Z0-9])AHT20(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "SMD-6 3x3", desen: new RegExp("((DFN|LGA|SMD)-?6(?!\\d)|AHT20|ASAIR|Aosong)", "i"), bacaklar: {"1": "NC", "2": "VDD/VCC", "3": "SCL", "4": "SDA", "5": "GND", "6": "NC"} }], kaynak: "Aosong (ASAIR), AHT20 Data Sheet, V1.0, Mayıs 2021, 5 Interface Definition, Table 5 (s. 9)", url: "https://github.com/a-v-s/datasheets/blob/master/humidity/data%20sheet%20aht20-1.pdf" },
+  { ad: "BH1750FVI", desen: new RegExp("(^|[^A-Z0-9])BH1750(FVI)?(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "WSOF6I", desen: new RegExp("(WSOF-?6|SOF-?6|BH1750)", "i"), bacaklar: {"1": "VCC", "2": "ADDR", "3": "GND", "4": "SDA", "5": "DVI", "6": "SCL"} }], kaynak: "ROHM, BH1750FVI Technical Note, Rev. D, 2011.11, Terminal tablosu", url: "https://www.mouser.com/datasheet/2/348/bh1750fvi-e-186247.pdf" },
+  { ad: "BMP180", desen: new RegExp("(^|[^A-Z0-9])BMP180(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "LGA-7", desen: new RegExp("(LGA-?7(?!\\d)|BMP180|Bosch)", "i"), bacaklar: {"1": "CSB/NC", "2": "VDD", "3": "VDDIO", "4": "SDO/NC", "5": "SCL", "6": "SDA", "7": "GND"} }], kaynak: "Bosch Sensortec, BST-BMP180-DS000-09, 2.5, 2013-04-05, 6.1 Pin configuration, Table 9", url: "https://cdn-shop.adafruit.com/datasheets/BST-BMP180-DS000-09.pdf" },
+  { ad: "QMC5883L", desen: new RegExp("(^|[^A-Z0-9])QMC5883L(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "LGA-16", desen: new RegExp("LGA-?16(?!\\d)", "i"), bacaklar: {"1": "SCL", "2": "VDD", "3": "NC", "4": "S1", "5": "NC", "6": "NC", "7": "NC", "8": "SETP", "9": "GND", "10": "C1", "11": "GND", "12": "SETC", "13": "VDDIO", "14": "NC", "15": "DRDY", "16": "SDA"} }], kaynak: "QST Corporation, QMC5883L, yazmıyor, Table 5 Pin Configurations", url: "https://github.com/dthain/QMC5883L/blob/master/datasheet-QMC5883L.pdf" },
+  { ad: "MPU-6050", desen: new RegExp("(^|[^A-Z0-9])MPU-?6050(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "QFN-24", desen: new RegExp("QFN-?24(?!\\d)", "i"), bacaklar: {"1": "CLKIN", "2": "NC", "3": "NC", "4": "NC", "5": "NC", "6": "AUX_DA/XDA", "7": "AUX_CL/XCL", "8": "VLOGIC", "9": "AD0", "10": "REGOUT", "11": "FSYNC", "12": "INT", "13": "VDD", "14": "NC", "15": "NC", "16": "NC", "17": "NC", "18": "GND", "19": "RESV/NC", "20": "CPOUT", "21": "RESV/NC", "22": "RESV/NC", "23": "SCL", "24": "SDA"} }], kaynak: "InvenSense, PS-MPU-6000A-00, 3.4, 7.1 Pin Out and Signal Description, 6050 sütunu", url: "https://github.com/a-v-s/datasheets/blob/master/motion/InvenSense/MPU-6000-Datasheet1.pdf" },
+  { ad: "LSM6DS3", desen: new RegExp("(^|[^A-Z0-9])LSM6DS3(TR)?(?![A-Z0-9])", "i"), tekKilif: true, kiliflar: [{ ad: "LGA-14", desen: new RegExp("LGA-?14(?!\\d)", "i"), bacaklar: {"1": "SDO/SA0/SDO/SA0", "2": "SDx", "3": "SCx", "4": "INT1", "5": "VDDIO/VDD_IO", "6": "GND", "7": "GND", "8": "VDD", "9": "INT2", "10": "OCS/NC", "11": "NC", "12": "CS", "13": "SCL/SPC", "14": "SDA/SDI"} }], kaynak: "STMicroelectronics, DocID026899, Rev 4, 2015-04-23, Table 2 Pin description", url: "https://github.com/sparkfun/LSM6DS3_Breakout/blob/master/Documentation/DM00133076.pdf" },
+  { ad: "ADXL345", desen: new RegExp("(^|[^A-Z0-9])ADXL345(?!\\d)", "i"), tekKilif: true, kiliflar: [{ ad: "LGA-14", desen: new RegExp("LGA-?14(?!\\d)", "i"), bacaklar: {"1": "VDD_I/O/VDDIO/VDD_IO", "2": "GND", "3": "RESERVED/RES", "4": "GND", "5": "GND", "6": "VS/VDD", "7": "CS/~{CS}", "8": "INT1", "9": "INT2", "10": "NC", "11": "RESERVED/RES", "12": "SDO/ALT_ADDRESS/SDO/ADDR", "13": "SDA/SDI/SDIO/SDA/SDI", "14": "SCL/SCLK/SCL/SCLK"} }], kaynak: "Analog Devices, ADXL345 Data Sheet, Rev. G, 5/2022, Table 5 Pin Function Descriptions (s. 6)", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/adxl345.pdf" },
+  { ad: "Raspberry Pi Pico", desen: new RegExp("(^|[^A-Z0-9])((Raspberry[ _-]*Pi|RPi)[ _-]*Pico|Pico)(?![ _-]*(2|W|H?W|[A-Z0-9]))", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "Kart (40 uç)", desen: new RegExp(".*", "i"), bacaklar: {"1": "GP0/UART0_TX/GPIO0", "2": "GP1/UART0_RX/GPIO1", "3": "GND", "4": "GP2/GPIO2", "5": "GP3/GPIO3", "6": "GP4/GPIO4", "7": "GP5/GPIO5", "8": "GND", "9": "GP6/GPIO6", "10": "GP7/GPIO7", "11": "GP8/GPIO8", "12": "GP9/GPIO9", "13": "GND", "14": "GP10/GPIO10", "15": "GP11/GPIO11", "16": "GP12/GPIO12", "17": "GP13/GPIO13", "18": "GND", "19": "GP14/GPIO14", "20": "GP15/GPIO15", "21": "GP16/GPIO16", "22": "GP17/GPIO17", "23": "GND", "24": "GP18/GPIO18", "25": "GP19/GPIO19", "26": "GP20/GPIO20", "27": "GP21/GPIO21", "28": "GND", "29": "GP22/GPIO22", "30": "RUN", "31": "GP26/ADC0/GPIO26", "32": "GP27/ADC1/GPIO27", "33": "GND/AGND", "34": "GP28/ADC2/GPIO28", "35": "ADC_VREF", "36": "3V3(OUT)/3V3/3V3_OUT", "37": "3V3_EN", "38": "GND", "39": "VSYS", "40": "VBUS"} }], kaynak: "Raspberry Pi Ltd, Raspberry Pi Pico Datasheet (RP-008307-DS) + resmî bacak çizimi pico-pinout.svg, Release 22, 19/11/2026, bacak çizimi; veri belgesi güç bölümü", url: "https://pip-assets.raspberrypi.com/categories/610-raspberry-pi-pico/documents/RP-008307-DS-3-pico-datasheet.pdf ; https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/microcontrollers/pico-series/images/pico-pinout.svg" },
+  { ad: "Raspberry Pi Pico 2", desen: new RegExp("(^|[^A-Z0-9])((Raspberry[ _-]*Pi|RPi)[ _-]*)?Pico[ _-]*2(?![ _-]*[A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "Kart (40 uç)", desen: new RegExp(".*", "i"), bacaklar: {"1": "GP0/UART0_TX/GPIO0", "2": "GP1/UART0_RX/GPIO1", "3": "GND", "4": "GP2/GPIO2", "5": "GP3/GPIO3", "6": "GP4/GPIO4", "7": "GP5/GPIO5", "8": "GND", "9": "GP6/GPIO6", "10": "GP7/GPIO7", "11": "GP8/GPIO8", "12": "GP9/GPIO9", "13": "GND", "14": "GP10/GPIO10", "15": "GP11/GPIO11", "16": "GP12/GPIO12", "17": "GP13/GPIO13", "18": "GND", "19": "GP14/GPIO14", "20": "GP15/GPIO15", "21": "GP16/GPIO16", "22": "GP17/GPIO17", "23": "GND", "24": "GP18/GPIO18", "25": "GP19/GPIO19", "26": "GP20/GPIO20", "27": "GP21/GPIO21", "28": "GND", "29": "GP22/GPIO22", "30": "RUN", "31": "GP26/ADC0/GPIO26", "32": "GP27/ADC1/GPIO27", "33": "GND/AGND", "34": "GP28/ADC2/GPIO28", "35": "ADC_VREF", "36": "3V3(OUT)/3V3/3V3_OUT", "37": "3V3_EN", "38": "GND", "39": "VSYS", "40": "VBUS"} }], kaynak: "Raspberry Pi Ltd, Resmî bacak çizimi pico-2-r4-pinout.svg (raspberrypi/documentation), R4; depo 691dd27 (2026-12-15), çizim", url: "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/microcontrollers/pico-series/images/pico-2-r4-pinout.svg" },
+  { ad: "ESP-12F", desen: new RegExp("(^|[^A-Z0-9])ESP[ _-]?12F(?![A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SMD-22", desen: new RegExp(".*", "i"), bacaklar: {"1": "RST/RESET", "2": "ADC/TOUT", "3": "EN/CH_PD", "4": "IO16/GPIO16", "5": "IO14/GPIO14", "6": "IO12/GPIO12", "7": "IO13/GPIO13", "8": "VCC", "9": "CS0/CS", "10": "MISO", "11": "IO9/GPIO9", "12": "IO10/GPIO10", "13": "MOSI", "14": "SCLK", "15": "GND", "16": "IO15/GPIO15", "17": "IO2/GPIO2", "18": "IO0/GPIO0", "19": "IO4/GPIO4", "20": "IO5/GPIO5", "21": "RXD/GPIO3", "22": "TXD/GPIO1"} }], kaynak: "Ai-Thinker (Elecrow kopyası), ESP-12F WiFi Module Version 1.0; ikinci belge: ESP-01/07/12 Series Modules User Manual V1.3, V1.0; V1.3 (2018-03-10), Bölüm 2, Tablo 3; Bölüm 2.1, Tablo 2.2", url: "https://www.elecrow.com/download/ESP-12F.pdf ; https://home-assistant-guide.com/wp-content/uploads/2021/04/ESP-01_ESP-07_ESP-12_Series_User_Manual_V1.3.pdf" },
+  { ad: "ESP-01S", desen: new RegExp("(^|[^A-Z0-9])ESP[ _-]?01S(?![A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "DIP-8 (2x4)", desen: new RegExp(".*", "i"), bacaklar: {"1": "GND", "2": "IO2/GPIO2", "3": "IO0/GPIO0", "4": "RXD/GPIO3", "5": "TXD/GPIO1", "6": "EN/CH_PD", "7": "RST/RESET", "8": "VCC"} }], kaynak: "Ai-Thinker (kopya), ESP-01/07/12 Series Modules User Manual, V1.3 (2018-03-10), Bölüm 2.1, Tablo 2.2", url: "https://home-assistant-guide.com/wp-content/uploads/2021/04/ESP-01_ESP-07_ESP-12_Series_User_Manual_V1.3.pdf" },
+  { ad: "Arduino Nano (A000005, V3)", desen: new RegExp("Arduino[ _-]*Nano(?![ _-]*(v2|Every|33|ESP|RP|R4|Matter))", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "Kart, 1–30 numara", desen: new RegExp(".*", "i"), bacaklar: {"1": "D1/TX/TX1", "2": "D0/RX/RX0", "3": "RESET/RST", "4": "GND", "5": "D2", "6": "D3", "7": "D4", "8": "D5", "9": "D6", "10": "D7", "11": "D8", "12": "D9", "13": "D10", "14": "D11/MOSI/COPI", "15": "D12/MISO/CIPO", "16": "D13/SCK", "17": "3V3/+3V3", "18": "AREF", "19": "A0", "20": "A1", "21": "A2", "22": "A3", "23": "A4/SDA", "24": "A5/SCL", "25": "A6", "26": "A7", "27": "+5V/5V", "28": "RESET/RST", "29": "GND", "30": "VIN"} }], kaynak: "Arduino S.r.l., A000005 şeması NanoV3.3 + Arduino Nano Datasheet A000005, şema 23/01/19; veri belgesi rev. 6 (10/12/2026), şema J1/J2; veri belgesi \"Power\" (VIN = 30, 5V = 27); bacak çizimi (2021-06-30)", url: "https://github.com/arduino/docs-content/blob/main/content/hardware/nano/boards/nano/downloads/A000005-schematics.pdf" },
+  { ad: "DFPlayer Mini (DFR0299)", desen: new RegExp("DF[ _-]*Player|DFR0299|FN-?M16P", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "DIP-16", desen: new RegExp(".*", "i"), bacaklar: {"1": "VCC", "2": "RX", "3": "TX", "4": "DAC_R", "5": "DAC_L", "6": "SPK2/SPK_2", "7": "GND", "8": "SPK1/SPK_1", "9": "IO1/IO_1", "10": "GND", "11": "IO2/IO_2", "12": "ADKEY1/ADKEY_1", "13": "ADKEY2/ADKEY_2", "14": "USB+", "15": "USB-", "16": "BUSY/Busy"} }], kaynak: "Flyron Technology (DFRobotun resmî deposunda), FN-M16P Embedded MP3 Audio Module Datasheet, depo 47c0149 (2023-06-26), Bölüm 2 Pin Configuration", url: "https://github.com/DFRobot/DFRobotDFPlayerMini/tree/master/doc" },
+  { ad: "HC-05", desen: new RegExp("(^|[^A-Z0-9])HC[ _-]?05(?!\\d)", "i"), modul: true, degisir: true, kiliflar: [{ ad: "SMD-34", desen: new RegExp("(SMD|LCC|34)", "i"), bacaklar: {"1": "UART_TXD/TXD/TX", "2": "UART_RXD/RXD/RX", "11": "RESET/RST", "12": "VCC/3V3", "13": "GND", "31": "LED1", "32": "LED2", "34": "KEY/EN"} }], kaynak: "Guangzhou HC Information Technology, HC serial Bluetooth products user instructional manual, yazmıyor, Bölüm 5 (1) PINs description", url: "https://epfl.ch/campus/associations/robopoly/wp-content/uploads/2018/09/hc-05-user_instructional_manual.pdf" },
+  { ad: "HC-12", desen: new RegExp("(^|[^A-Z0-9])HC[ _-]?12(?!\\d)", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "HC-12 (9 uç)", desen: new RegExp(".*", "i"), bacaklar: {"1": "VCC", "2": "GND", "3": "RXD/RX", "4": "TXD/TX", "5": "SET", "6": "ANT", "7": "GND", "8": "GND", "9": "NC"} }], kaynak: "HC-Tech (www.hc01.com; rigpix kopyası), HC-12 Wireless Serial Port Communication Module User Manual, V2.4 (2016-12-02), Pin definition", url: "https://rigpix.com/rfboards/huicheng_hc12_manual_v2.4.pdf" },
+  { ad: "Ebyte E32-868T20D", desen: new RegExp("E32-868T20D(?![A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "DIP-7", desen: new RegExp(".*", "i"), bacaklar: {"1": "M0", "2": "M1", "3": "RXD", "4": "TXD", "5": "AUX", "6": "VCC", "7": "GND"} }], kaynak: "Chengdu Ebyte (mikrocontroller.net kopyası), E32-868T20D User Manual, v1.5 (2018-10-11), Bölüm 3", url: "https://www.mikrocontroller.net/attachment/410989/E32-868T20D_Usermanual_EN_v1.5.pdf" },
+  { ad: "Ebyte E22-900M22S", desen: new RegExp("E22-900M22S", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SMD-22", desen: new RegExp(".*", "i"), bacaklar: {"1": "GND", "2": "GND", "3": "GND", "4": "GND", "5": "GND", "6": "RXEN", "7": "TXEN", "8": "DIO2", "9": "VCC", "10": "GND", "11": "GND", "12": "GND", "13": "DIO1", "14": "BUSY", "15": "NRST/RESET", "16": "MISO", "17": "MOSI", "18": "SCK", "19": "NSS/CS", "20": "GND", "21": "ANT", "22": "GND"} }], kaynak: "Chengdu Ebyte (hubtronics kopyası), E22-900M22S User Manual, 1.3 (2022-10-26), Bölüm 3; 2.1–2.2", url: "https://hubtronics.in/docs/E22-900M22S.pdf" },
+  { ad: "HopeRF RFM95W (RFM95/96/97/98W)", desen: new RegExp("(^|[^A-Z0-9])RFM9[5-8]W?(?![A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SMD-16", desen: new RegExp(".*", "i"), bacaklar: {"1": "GND", "2": "MISO", "3": "MOSI", "4": "SCK", "5": "NSS/CS", "6": "RESET/RST", "7": "DIO5", "8": "GND", "9": "ANT/ANA", "10": "GND", "11": "DIO3", "12": "DIO4", "13": "3.3V/VCC/3V3/VDD", "14": "DIO0", "15": "DIO1", "16": "DIO2"} }], kaynak: "HopeRF (SparkFun kopyası), RFM95/96/97/98(W) Low Power Long Range Transceiver Module, V1.0 (Preliminary), Bölüm 1.4; 2.2–2.3", url: "https://cdn.sparkfun.com/assets/learn_tutorials/8/0/4/RFM95_96_97_98W.pdf" },
+  { ad: "HopeRF RFM69HCW", desen: new RegExp("RFM69HCW", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SMD-16", desen: new RegExp(".*", "i"), bacaklar: {"1": "GND", "2": "MISO", "3": "MOSI", "4": "SCK", "5": "NSS/CS", "6": "RESET/RST", "7": "DIO5", "8": "GND", "9": "ANT/ANA", "10": "GND", "11": "DIO3", "12": "DIO4", "13": "3.3V/VCC/3V3/VDD", "14": "DIO0", "15": "DIO1", "16": "DIO2"} }], kaynak: "HopeRF (direnc.net kopyası), RFM69HCW ISM Transceiver Module, v1.1, Bölüm 1.3 Tablo 1; 2.2 Tablo 3", url: "https://pdf.direnc.net/upload/rfm69hcw-433s2-433-mhz-smd-rf-alici-verici-modulu-datasheet.pdf" },
+  { ad: "SIMCom SIM800L", desen: new RegExp("(^|[^A-Z0-9])SIM800L(?![A-Z0-9])", "i"), modul: true, kiliflar: [{ ad: "LGA-88", desen: new RegExp("(LGA|SMD|SIM800|88)", "i"), bacaklar: {"1": "VBAT", "2": "GND", "3": "GPIO1", "4": "STATUS", "5": "RF_SYNC", "6": "GND", "7": "VBUS", "8": "GND", "9": "MIC2P", "10": "MIC2N", "11": "SPK2N", "12": "MIC1N", "13": "SPK1N", "14": "SIM_DATA", "15": "SIM_RST", "16": "SIM_VDD", "17": "FM_ANTP", "18": "VDD_EXT", "19": "USB_DN", "20": "KBC0", "21": "KBC3", "22": "KBC2", "23": "KBR3", "24": "KBC4", "25": "KBC1", "26": "PWM", "27": "GPIO2", "28": "GPIO3", "29": "PCM_CLK", "30": "PCM_OUT", "31": "RXD", "32": "TXD", "33": "RTS", "34": "CTS", "35": "GND", "37": "GND", "38": "GND", "39": "GND", "40": "GSM_ANT", "41": "GND", "42": "VBAT", "43": "GND", "44": "GND", "45": "GND", "46": "ISINK1", "47": "ISINK0", "48": "PWRKEY", "49": "RESET", "50": "ADC", "51": "SPK2P", "52": "MIC1P", "53": "SPK1P", "54": "SIM_DET", "55": "SIM_CLK", "56": "VRTC", "57": "FM_ANTN", "58": "GND", "59": "USB_DP", "60": "KBR1", "61": "KBR2", "62": "KBR0", "63": "KBR4", "64": "NETLIGHT", "65": "PCM_SYNC", "66": "PCM_IN", "67": "GND", "68": "RI", "69": "DTR", "70": "DCD", "71": "GND", "72": "GND", "73": "GND", "74": "SCL", "75": "SDA", "76": "GND", "77": "GND", "78": "GND", "79": "GND", "80": "GND", "81": "GND", "82": "GND", "83": "GND", "84": "GND", "85": "GND", "86": "GND", "87": "GND", "88": "GND"} }], kaynak: "SIMCom (Electrokit kopyası), SIM800H&SIM800L Hardware Design, V2.02 (2015-07-27), Bölüm 3.2 Tablo 5; 6.2 Tablo 43; 6.6 Tablo 47", url: "https://www.electrokit.com/upload/product/41018/41018214/SIM800L-SIMCom.pdf" },
+  { ad: "SIMCom SIM7600G / SIM7600G-H", desen: new RegExp("(^|[^A-Z0-9])SIM7600G(-H)?(?![A-Z0-9])", "i"), modul: true, kiliflar: [{ ad: "LCC+LGA (135 uç)", desen: new RegExp("(LCC|LGA|SMD|SIM7600)", "i"), bacaklar: {"1": "GND", "2": "GND", "3": "PWRKEY", "4": "RESET", "5": "GND", "6": "SPI_CLK", "7": "SPI_MISO", "8": "SPI_MOSI", "9": "SPI_CS", "10": "GND", "11": "USB_VBUS", "12": "USB_DN", "13": "USB_DP", "14": "GND", "15": "VDD_1V8", "16": "USB_ID", "17": "USIM_DATA", "18": "USIM_RST", "19": "USIM_CLK", "20": "USIM_VDD", "21": "SD_CMD", "22": "SD_DATA0", "23": "SD_DATA1", "24": "SD_DATA2", "25": "SD_DATA3", "26": "SD_CLK", "27": "SDIO_DATA1", "28": "SDIO_DATA2", "29": "SDIO_CMD", "30": "SDIO_DATA0", "31": "SDIO_DATA3", "32": "SDIO_CLK", "33": "GPIO3", "34": "GPIO6", "35": "HSIC_STROBE", "36": "HSIC_DATA", "37": "GND", "38": "VBAT", "39": "VBAT", "40": "GND", "41": "GND", "42": "DBG_TXD", "43": "GND", "44": "VDD_AUX", "45": "ISINK", "46": "ADC2", "47": "ADC1", "48": "SD_DET", "49": "STATUS", "50": "GPIO43", "51": "NETLIGHT", "52": "GPIO41", "53": "USIM_DET", "54": "FLIGHTMODE", "55": "SCL", "56": "SDA", "57": "GND", "58": "GND", "59": "AUX_ANT", "60": "GND", "61": "GND", "62": "VBAT", "63": "VBAT", "64": "GND", "65": "GND", "66": "RTS", "67": "CTS", "68": "RXD", "69": "RI", "70": "DCD", "71": "TXD", "72": "DTR", "73": "PCM_OUT", "74": "PCM_IN", "75": "PCM_SYNC", "76": "PCM_CLK", "77": "GND", "78": "GND", "79": "GNSS_ANT", "80": "GND", "81": "GND", "82": "MAIN_ANT", "83": "COEX1", "84": "COEX2", "85": "BOOT_CFG0", "86": "COEX3", "87": "GPIO77", "88": "GND", "89": "GND", "90": "GND", "91": "GND", "92": "GND", "93": "GND", "94": "GPIO4", "95": "GPIO2", "96": "GPIO1", "97": "GPIO_54", "98": "GND", "99": "GND", "100": "GND", "101": "GND", "102": "GND", "103": "GND", "104": "GND", "105": "GND", "106": "DBG_RXD", "107": "NC", "108": "SGMII_RST_N", "109": "SGMII_INT_N", "110": "GND", "111": "GND", "112": "SGMII_RX_P", "113": "SGMII_RX_M", "114": "SGMII_TX_M", "115": "SGMII_TX_P", "116": "SGMII_MDIO", "117": "SGMII_MDC", "118": "GND", "119": "GPIO_19", "120": "GND", "121": "GND", "122": "GND", "123": "GND", "124": "GND", "125": "GND", "126": "GND", "127": "GND", "128": "GND", "129": "GND", "130": "GND", "131": "GND", "132": "GND", "133": "GND", "134": "GND", "135": "GND"} }], kaynak: "SIMCom (Waveshare kopyası), SIM7600G_SIM7600G-H Hardware Design, 1.00 (2019-03-29), Bölüm 2.1 Tablo 3; Tablo 6, 24, 25", url: "https://files.waveshare.com/upload/e/e6/SIM7600G_SIM7600G-H_Hardware_Design_V1.00.pdf" },
+  { ad: "u-blox NEO-6M", desen: new RegExp("(^|[^A-Z0-9])NEO-?6M(?![A-Z0-9])", "i"), modul: true, kiliflar: [{ ad: "LCC-24", desen: new RegExp("(NEO|LCC|24|SMD)", "i"), bacaklar: {"1": "Reserved/RESERVED", "2": "SS_N", "3": "TIMEPULSE", "4": "EXTINT0", "5": "USB_DM", "6": "USB_DP", "7": "VDDUSB/VDD_USB", "8": "Reserved/RESERVED", "9": "VCC_RF", "10": "GND", "11": "RF_IN", "12": "GND", "13": "GND", "14": "MOSI/CFG_COM0", "15": "MISO/CFG_COM1", "16": "CFG_GPS0/SCK", "17": "Reserved/RESERVED", "18": "SDA2", "19": "SCL2", "20": "TxD1/TXD", "21": "RxD1/RXD", "22": "V_BCKP", "23": "VCC", "24": "GND"} }], kaynak: "u-blox, NEO-6 Data Sheet, GPS.G6-HW-09005-E, E (2011-12-05), 2.1 Tablo 8; 3.2 Tablo 10", url: "https://content.u-blox.com/sites/default/files/products/documents/NEO-6_DataSheet_%28GPS.G6-HW-09005%29.pdf" },
+  { ad: "u-blox NEO-M8N / M8Q / M8J", desen: new RegExp("(^|[^A-Z0-9])NEO-?M8[NQJ](?![A-Z0-9])", "i"), modul: true, kiliflar: [{ ad: "LCC-24", desen: new RegExp("(NEO|LCC|24|SMD)", "i"), bacaklar: {"1": "SAFEBOOT_N", "2": "D_SEL", "3": "TIMEPULSE", "4": "EXTINT", "5": "USB_DM", "6": "USB_DP", "7": "VDD_USB/VDDUSB", "8": "RESET_N", "9": "VCC_RF", "10": "GND", "11": "RF_IN", "12": "GND", "13": "GND", "14": "LNA_EN/Reserved/RESERVED", "15": "Reserved/RESERVED", "16": "Reserved/RESERVED", "17": "Reserved/RESERVED", "18": "SDA/SPI_CS_N", "19": "SCL/SPI_CLK", "20": "TXD/SPI_MISO", "21": "RXD/SPI_MOSI", "22": "V_BCKP", "23": "VCC", "24": "GND"} }], kaynak: "u-blox, NEO-M8-FW3 Data Sheet, UBX-15031086, R14 (2025-09-30), 2.1 Tablo 6; 4.2 Tablo 10", url: "https://content.u-blox.com/sites/default/files/NEO-M8-FW3_DataSheet_UBX-15031086.pdf" },
+  { ad: "Quectel L80-R", desen: new RegExp("(^|[^A-Z0-9])L80-R(?![A-Z0-9])", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SMD-12", desen: new RegExp(".*", "i"), bacaklar: {"1": "RXD1/RXD", "2": "TXD1/TXD", "4": "VCC", "5": "V_BCKP", "6": "1PPS/PPS", "7": "RESERVED", "8": "RESERVED", "10": "RESET", "11": "RESERVED"} }], kaynak: "Quectel Wireless Solutions (LCSC kopyası), L80-R Hardware Design, V1.2 (2016-04-22), 3.2 Tablo 3; 5.1–5.2", url: "https://atta.szlcsc.com/upload/public/pdf/source/20220527/3A05E11B37A3891E2217B4B1159372B8.pdf" },
+  { ad: "Adafruit Si5351A kartı (2045)", desen: new RegExp("Adafruit.*Si5351|Si5351A?.*(Adafruit|Breakout|Module)", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "JP1 (1x7)", desen: new RegExp(".*", "i"), bacaklar: {"1": "VIN", "2": "GND", "3": "SDA/SDA_5V", "4": "SCL/SCL_5V", "5": "CLK2/2", "6": "CLK1/1", "7": "CLK0/0"} }], kaynak: "Adafruit Industries, Adafruit Si5351A.brd (Eagle) + README, depo 14a50ca (2019-05-22), konnektör JP1", url: "https://github.com/adafruit/Adafruit-Si5351A-Clock-Generator-Breakout-PCB" },
+  { ad: "Traco TSR 1-2450", desen: new RegExp("TSR[ _-]*1-2450(?!\\d)", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SIP-3", desen: new RegExp(".*", "i"), bacaklar: {"1": "+Vin/VIN/IN", "2": "GND", "3": "+Vout/VOUT/OUT"} }], kaynak: "Traco Power, Non-Isolated DC/DC Converter (POL) TSR 1 Series, 1 A, 2026-10-08, Pinout", url: "https://www.tracopower.com/sites/default/files/products/datasheets/tsr1_datasheet.pdf" },
+  { ad: "Mornsun K7805-1000R3(L)", desen: new RegExp("K7805-1000R3L?(?![A-Z0-9])", "i"), modul: true, tekKilif: true, degisir: true, kiliflar: [{ ad: "SIP-3", desen: new RegExp(".*", "i"), bacaklar: {"1": "+Vin/VIN/IN", "2": "GND", "3": "+Vout/+Vo/VOUT/OUT"} }], kaynak: "MORNSUN (ChipDip kopyası), DC/DC Converter K78xx-1000R3(L) Series, 2021.01.8-A/3, Şekil 2–3; seçim tablosu", url: "https://static.chipdip.ru/lib/187/DOC043187583.pdf" },
+  { ad: "Recom R-78E5.0-0.5", desen: new RegExp("R-?78E5\\.0(?!-?1)", "i"), modul: true, tekKilif: true, kiliflar: [{ ad: "SIP-3", desen: new RegExp(".*", "i"), bacaklar: {"1": "+Vin/VIN/IN", "2": "GND", "3": "+Vout/VOUT/OUT"} }], kaynak: "RECOM Power, R-78E-0.5 Series DC/DC Converter, REV 9/2025, Pin Connections", url: "https://recom-power.com/pdf/Innoline/R-78E-0.5.pdf" },
+];
+
+return { BELGELER };
+})();
+// ===== src/belge_onerileri.mjs
+__m["src/belge_onerileri.mjs"] = (function () {
+// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak belge/oneriler_1.json (53 parça ailesi, 245 öneri).
+// Üretici belgelerinin istediği ya da önerdiği çevre parçaları, bağlantılar ve gerilimler. Değerler ohm, farad ve volttur.
+// zorunlu: belge "gerekir / konmalıdır" diyor; değilse belge yalnız öneriyor. karsi null: kondansatörün öbür ucu toprakta.
+const ONERILER = [
+  { ad: "ESP32-WROOM-32E / 32UE", desen: new RegExp("(^|[^A-Z0-9])ESP32-WROOM-32U?E(?![A-Z0-9])", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD", "i"), kaynak: "Espressif Systems, ESP32-WROOM-32E & 32UE Datasheet, v2.1, 3.2, 6.2, 9 (Şekil 9)", url: "https://documentation.espressif.com/esp32-wroom-32e_esp32-wroom-32ue_datasheet_en.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^EN$", "i"), karsi: null, onerilen: "1 µF", ne: "Açılış gecikmesi için EN ile toprak arasına 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), karsi: null, onerilen: "22 µF + 100 nF", ne: "Besleme ucuna örnek devredeki kondansatörler (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+    { tur: "bos", bacak: new RegExp("^(NC|N\\.C\\.)$", "i"), ne: "17–22 ve 32 numaralı uçlar belgede bağlantısız; boş bırakın" },
+  ] },
+  { ad: "ESP32-WROOM-32", desen: new RegExp("(^|[^A-Z0-9])ESP32-WROOM-32(?![A-Z0-9])", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD", "i"), kaynak: "Espressif Systems, ESP32-WROOM-32 Datasheet, v3.8, 2.2 (Çizelge 2), 5.2, 8 (Şekil 6)", url: "https://documentation.espressif.com/esp32-wroom-32_datasheet_en.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^EN$", "i"), karsi: null, onerilen: "1 µF", ne: "Açılış gecikmesi için EN ile toprak arasına 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), karsi: null, onerilen: "10 µF + 100 nF", ne: "Besleme ucuna örnek devredeki kondansatörler (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+    { tur: "bos", bacak: new RegExp("^((SCK/)?CLK|SCK/CLK|SDO/SD0|SDI/SD1|SHD/SD2|SWP/SD3|SCS/CMD|(IO|GPIO)(6|7|8|9|10|11))$", "i"), ne: "İçerideki bellek yongasına bağlı uç; başka iş için kullanılması önerilmez" },
+  ] },
+  { ad: "ESP32-S3-WROOM-1 (R8 / R16V)", desen: new RegExp("(^|[^A-Z0-9])ESP32-S3-WROOM-1U?-?N\\d+R(8|16V)", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD", "i"), kaynak: "Espressif Systems, ESP32-S3-WROOM-1 & 1U Datasheet, v1.8, 3.2 (Çizelge 3-1), 6.2, 9", url: "https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^EN$", "i"), karsi: null, onerilen: "1 µF", ne: "Açılış gecikmesi için EN ile toprak arasına 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), karsi: null, ne: "Besleme ucuna örnek devredeki kondansatörler (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+  ] },
+  { ad: "ESP32-S3-WROOM-1 / 1U", desen: new RegExp("(^|[^A-Z0-9])ESP32-S3-WROOM-1U?(?![0-9])", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD|N\\d+R(8|16V)", "i"), kaynak: "Espressif Systems, ESP32-S3-WROOM-1 & 1U Datasheet, v1.8, 3.2 (Çizelge 3-1), 6.2, 9", url: "https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^EN$", "i"), karsi: null, onerilen: "1 µF", ne: "Açılış gecikmesi için EN ile toprak arasına 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), karsi: null, ne: "Besleme ucuna örnek devredeki kondansatörler (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+  ] },
+  { ad: "ESP32-C3-WROOM-02", desen: new RegExp("(^|[^A-Z0-9])ESP32-C3-WROOM-02", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD", "i"), kaynak: "Espressif Systems, ESP32-C3-WROOM-02 Datasheet, v1.7, 3 (Çizelge 3-1), 4 (Çizelge 4-3), 6.2, 9", url: "https://documentation.espressif.com/esp32-c3-wroom-02_datasheet_en.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^EN$", "i"), karsi: null, onerilen: "1 µF", ne: "Açılış gecikmesi için EN ile toprak arasına 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), karsi: null, onerilen: "10 µF + 100 nF", ne: "Besleme ucuna örnek devredeki kondansatörler (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(3V3|VDD|VDD33|VCC)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+    { tur: "cekme", bacak: new RegExp("^(IO|GPIO)2$", "i"), yon: "yukari", ne: "IO2 boşta gelir; açılıştaki sıçramalara karşı yukarı çekilmesi önerilir (değer belgede yok)" },
+  ] },
+  { ad: "ESP8266EX", desen: new RegExp("(^|[^A-Z0-9])ESP8266EX", "i"), haric: new RegExp("DEVKIT|NODEMCU|LOLIN|WEMOS|XIAO|FEATHER|DEVBOARD|DEV_BOARD", "i"), kaynak: "Espressif Systems, ESP8266 Hardware Design Guidelines, V2.8, 1.4.1–1.4.7, Çizelge 1-1, 1-2", url: "https://documentation.espressif.com/esp8266_hardware_design_guidelines_en.pdf", kurallar: [
+    { tur: "cekme", bacak: new RegExp("^RES12K$", "i"), yon: "asagi", enAz: 11880, enCok: 12120, onerilen: "12 kΩ (±%1)", zorunlu: true, ne: "RES12K ile toprak arasına 12 kΩ direnç gerekir" },
+    { tur: "seri", bacak: new RegExp("^(U0TXD|UART0_TXD)$", "i"), onerilen: "499 Ω", ne: "Seri veri çıkışına 80 MHz girişimini bastıran 499 Ω" },
+    { tur: "kondansator", bacak: new RegExp("^(VDDA|VDD3P3|VDD_RTC)$", "i"), karsi: null, onerilen: "10 µF + 100 nF", ne: "Benzeşik besleme uçlarına 100 nF yanında 10 µF" },
+    { tur: "gerilim", bacak: new RegExp("^(VDDA|VDD3P3|VDD_RTC)$", "i"), enAz: 2.5, enCok: 3.6, ne: "Benzeşik besleme 2,5–3,6 V" },
+  ] },
+  { ad: "RP2040", desen: new RegExp("(^|[^A-Z0-9])(RP2040|SC0914)", "i"), haric: new RegExp("PICO|ZERO|XIAO|FEATHER|TINY|PRO ?MICRO|MODULE|STAMP|WAVESHARE", "i"), kaynak: "Raspberry Pi, Hardware design with RP2040 (RP-008279-DS), 2. yayın, 2.1.2, 2.1.3, 2.3, 2.4.1", url: "https://pip-assets.raspberrypi.com/categories/814-rp2040/documents/RP-008279-DS-2-hardware-design-with-rp2040.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VREG_VIN|VREG_IN)$", "i"), karsi: null, onerilen: "1 µF", zorunlu: true, ne: "İç besleme devresinin girişine yakın 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^(VREG_VOUT|VREG_OUT)$", "i"), karsi: null, onerilen: "1 µF", zorunlu: true, ne: "İç besleme devresinin çıkışına yakın 1 µF" },
+    { tur: "kondansator", bacak: new RegExp("^DVDD$", "i"), karsi: null, onerilen: "100 nF", ne: "Her çekirdek besleme ucuna 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^(IOVDD|USB_VDD|ADC_AVDD)$", "i"), karsi: null, onerilen: "100 nF", ne: "Her besleme ucuna 100 nF" },
+    { tur: "seri", bacak: new RegExp("^(USB_DP|USB_DM|USB_D[+-])$", "i"), onerilen: "27 Ω", zorunlu: true, ne: "USB veri hatlarına yongaya yakın 27 Ω seri direnç gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^XIN$", "i"), karsi: null, onerilen: "15 pF", ne: "12 MHz kuvars için yük kondansatörü (önerilen kuvarsla 15 pF)" },
+    { tur: "seri", bacak: new RegExp("^XOUT$", "i"), onerilen: "1 kΩ", ne: "Kuvarsın aşırı sürülmemesi için XOUT hattına 1 kΩ" },
+  ] },
+  { ad: "STM32F103x8 / xB", desen: new RegExp("(^|[^A-Z0-9])STM32F103(.[8B]|._8-B)", "i"), haric: new RegExp("NUCLEO|BLUE ?_?PILL|MAPLE|DEVBOARD|DISCO", "i"), kaynak: "STMicroelectronics, STM32F103x8/xB Datasheet DS5319, Rev 20, 2.3.9, Şekil 14, Çizelge 6, 9", url: "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^VDDA$", "i"), nereye: "besleme", zorunlu: true, ne: "VDDA, VDD ile aynı beslemeye bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^VSSA$", "i"), nereye: "toprak", zorunlu: true, ne: "VSSA, VSS ile aynı toprağa bağlanmalı" },
+    { tur: "kondansator", bacak: new RegExp("^VDD(_?\\d)?$", "i"), karsi: null, onerilen: "uç başına 100 nF + toplam 4,7 µF", ne: "Besleme uçlarına 100 nF, ayrıca VDD_3'e 4,7 µF" },
+    { tur: "gerilim", bacak: new RegExp("^VDD(_?\\d)?$", "i"), enAz: 2.0, enCok: 3.6, ne: "Önerilen besleme 2,0–3,6 V" },
+    { tur: "gerilim", bacak: new RegExp("^VDDA$", "i"), enAz: 2.0, enCok: 3.6, ne: "2,0–3,6 V; çevirici kullanılırsa en az 2,4 V" },
+    { tur: "gerilim", bacak: new RegExp("^VBAT$", "i"), enAz: 1.8, enCok: 3.6, ne: "Yedek besleme 1,8–3,6 V" },
+  ] },
+  { ad: "STM32F4 ailesi", desen: new RegExp("(^|[^A-Z0-9])STM32F4(0[157]|1[0-3]|15|17|2[379]|3[79]|46|69|79)", "i"), haric: new RegExp("NUCLEO|DISCO|BLACK ?_?PILL|FEATHER|DEVBOARD", "i"), kaynak: "STMicroelectronics, AN4488 Getting started with STM32F4xxxx MCU hardware development, Rev 7, 2.1.2, 2.2, 2.3, 3.1, 4.4.1, 8.3", url: "https://www.st.com/resource/en/application_note/an4488-getting-started-with-stm32f4xxxx-mcu-hardware-development-stmicroelectronics.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCAP_?\\d?$", "i"), karsi: null, enAz: 2.2e-06, onerilen: "iki uçluysa 2 × 2,2 µF, tek uçluysa 4,7 µF", zorunlu: true, ne: "İç besleme devresinin kondansatörü; düşük dirençli seramik olmalı" },
+    { tur: "kondansator", bacak: new RegExp("^VDD(_?\\d+)?$", "i"), karsi: null, onerilen: "uç başına 100 nF", zorunlu: true, ne: "Her VDD ucuna 100 nF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^VDD(_?\\d+)?$", "i"), karsi: null, enAz: 4.7e-06, onerilen: "4,7–10 µF", zorunlu: true, ne: "Yonga başına en az 4,7 µF toplu kondansatör" },
+    { tur: "kondansator", bacak: new RegExp("^VDDA$", "i"), karsi: null, onerilen: "100 nF + 1 µF", zorunlu: true, ne: "Benzeşik beslemeye 100 nF ve 1 µF" },
+    { tur: "bagli", bacak: new RegExp("^VSSA$", "i"), nereye: "toprak", zorunlu: true, ne: "VSSA toprağa bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^VREF-$", "i"), nereye: "toprak", zorunlu: true, ne: "VREF- toprağa bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^BYPASS_REG$", "i"), nereye: "herhangi", zorunlu: true, ne: "İç besleme devresi seçimi; toprağa ya da VDD'ye bağlanmalı" },
+    { tur: "kondansator", bacak: new RegExp("^[~{/]*N?(NRST|RST)[}#]*(_?[NB])?$", "i"), karsi: null, onerilen: "100 nF", ne: "Sıfırlama ucundan toprağa 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VBAT$", "i"), karsi: null, onerilen: "100 nF", ne: "Pil yoksa VDD'ye bağlanıp 100 nF konması önerilir" },
+    { tur: "gerilim", bacak: new RegExp("^VDD(_?\\d+)?$", "i"), enAz: 1.7, enCok: 3.6, ne: "Besleme 1,8–3,6 V (koşullu olarak 1,7 V)" },
+  ] },
+  { ad: "ATmega328P", desen: new RegExp("(^|[^A-Z0-9])ATMEGA328P(?!B)", "i"), haric: new RegExp("ARDUINO|NANO|UNO|PRO ?MINI|MODULE", "i"), kaynak: "Microchip (Atmel), ATmega328P Datasheet 7810D-AVR-01/15 (otomotiv), D, 1.1.7, Özellikler", url: "https://www.logosfoundation.org/instrum_gwr/Arduino/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^AVCC$", "i"), nereye: "besleme", ne: "Çevirici kullanılmasa da AVCC, VCC'ye bağlanmalıdır; kullanılırsa süzgeçle" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enCok: 5.5, ne: "Çalışma beslemesi en çok 5,5 V" },
+  ] },
+  { ad: "CH340C", desen: new RegExp("(^|[^A-Z0-9])CH340C(?!\\d)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "WCH (Nanjing Qinheng), belge kopyası, CH340 DataSheet, 2F, Uç çizelgesi, elektriksel değerler, örnek devre", url: "https://mikrocontroller.net/attachment/542518/CH340_USB_UART.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "100 nF", zorunlu: true, ne: "VCC ucuna 100 nF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^V3$", "i"), karsi: null, onerilen: "100 nF", ne: "5 V beslemede V3 ile toprak arasına 100 nF; 3,3 V beslemede V3, VCC'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 3.1, enCok: 5.3, ne: "5 V düzeninde 4,0–5,3 V; V3 VCC'ye bağlıysa en çok 3,6 V" },
+    { tur: "bos", bacak: new RegExp("^(NC|N\\.C\\.|RST#?)$", "i"), zorunlu: true, ne: "CH340C'de kullanılmayan uç; boş bırakılmalı" },
+  ] },
+  { ad: "CH340B/E/K/N", desen: new RegExp("(^|[^A-Z0-9])CH340[BEKN](?!\\d)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "WCH (Nanjing Qinheng), belge kopyası, CH340 DataSheet, 2F, Uç çizelgesi, elektriksel değerler, örnek devre", url: "https://mikrocontroller.net/attachment/542518/CH340_USB_UART.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "100 nF", zorunlu: true, ne: "VCC ucuna 100 nF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^V3$", "i"), karsi: null, onerilen: "100 nF", ne: "5 V beslemede V3 ile toprak arasına 100 nF; 3,3 V beslemede V3, VCC'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 3.1, enCok: 5.3, ne: "5 V düzeninde 4,0–5,3 V; V3 VCC'ye bağlıysa en çok 3,6 V" },
+  ] },
+  { ad: "CH340G/T/R", desen: new RegExp("(^|[^A-Z0-9])CH340[GTR](?!\\d)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "WCH (Nanjing Qinheng), belge kopyası, CH340 DataSheet, 2F, Uç çizelgesi, elektriksel değerler, örnek devre", url: "https://mikrocontroller.net/attachment/542518/CH340_USB_UART.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "100 nF", zorunlu: true, ne: "VCC ucuna 100 nF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^V3$", "i"), karsi: null, onerilen: "100 nF", ne: "5 V beslemede V3 ile toprak arasına 100 nF; 3,3 V beslemede V3, VCC'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 2.8, enCok: 5.3, ne: "5 V düzeninde 4,0–5,3 V; V3 VCC'ye bağlıysa en çok 3,6 V" },
+    { tur: "kondansator", bacak: new RegExp("^(XI|XO)$", "i"), karsi: null, onerilen: "22 pF", ne: "12 MHz kuvarsın her ucundan toprağa yük kondansatörü" },
+  ] },
+  { ad: "CP2102N", desen: new RegExp("(^|[^A-Z0-9])CP2102N", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Silicon Labs, CP2102N Data Sheet, Rev. 1.5, 2.1, 2.3, Çizelge 3.1", url: "https://www.silabs.com/documents/public/data-sheets/cp2102n-datasheet.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VREGIN|REGIN)$", "i"), karsi: null, onerilen: "4,7 µF + 100 nF", zorunlu: true, ne: "Besleme girişine 4,7 µF ve 100 nF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^VDD$", "i"), karsi: null, onerilen: "4,7 µF + 100 nF", zorunlu: true, ne: "VDD ucuna 4,7 µF ve 100 nF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^VIO$", "i"), karsi: null, onerilen: "4,7 µF + 100 nF", zorunlu: true, ne: "VIO ucuna 4,7 µF ve 100 nF gerekir" },
+    { tur: "cekme", bacak: new RegExp("^VBUS$", "i"), yon: "asagi", onerilen: "47,5 kΩ (üst kol 22,1 kΩ)", zorunlu: true, ne: "VBUS ucuna gerilim bölücü gerekir; USB 5 V doğrudan bağlanmaz" },
+    { tur: "cekme", bacak: new RegExp("^[~{/]*N?(RST|RESET)[}#]*(_?[NB])?$", "i"), yon: "yukari", onerilen: "1 kΩ", ne: "Sıfırlama ucunu 1 kΩ ile VIO'ya (yoksa VDD'ye) çekin" },
+    { tur: "gerilim", bacak: new RegExp("^(VREGIN|REGIN)$", "i"), enAz: 3.0, enCok: 5.25, ne: "Besleme girişi 3,0–5,25 V" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 3.0, enCok: 3.6, ne: "VDD 3,0–3,6 V" },
+    { tur: "gerilim", bacak: new RegExp("^VIO$", "i"), enAz: 1.71, enCok: 3.6, ne: "VIO 1,71 V ile VDD arasında" },
+  ] },
+  { ad: "FT232RL / FT232RQ", desen: new RegExp("(^|[^A-Z0-9])FT232R[LQ]?(?![A-Z0-9])", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "FTDI, belge kopyası (SparkFun), FT232R USB UART I.C. Datasheet, 1.04, 4.2, 4.4, Çizelge 1, 2, 6, bölüm 7", url: "https://cdn.sparkfun.com/assets/2/5/b/9/e/FT232R_v104.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^TEST$", "i"), nereye: "toprak", zorunlu: true, ne: "TEST ucu olağan çalışmada toprağa bağlanmalı" },
+    { tur: "kondansator", bacak: new RegExp("^3V3OUT$", "i"), karsi: null, onerilen: "100 nF", ne: "3V3OUT ile toprak arasına 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "4,7 µF + 100 nF", ne: "Örnek devrelerde VCC'ye 4,7 µF ve 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^VCCIO$", "i"), nereye: "herhangi", ne: "VCCIO, 3V3OUT'a, VCC'ye ya da dış beslemeye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 3.3, enCok: 5.25, ne: "Besleme 3,3–5,25 V" },
+    { tur: "gerilim", bacak: new RegExp("^VCCIO$", "i"), enAz: 1.8, enCok: 5.25, ne: "Uç beslemesi 1,8–5,25 V" },
+  ] },
+  { ad: "AMS1117", desen: new RegExp("(^|[^A-Z0-9])AMS1117", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Advanced Monolithic Systems, belge kopyası (Waveshare), AMS1117 1A Low Dropout Voltage Regulator, yazmıyor, Kararlılık, mutlak sınırlar", url: "https://files.waveshare.com/upload/b/b8/AMS1117-datasheet.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VOUT|VO|OUT|OUTPUT|V_OUT)$", "i"), karsi: null, onerilen: "22 µF tantal", zorunlu: true, ne: "Kararlılık için çıkışta kondansatör gerekir; 22 µF tantal her koşulda yeterli" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enCok: 15, ne: "Girişte mutlak üst sınır 15 V" },
+  ] },
+  { ad: "LM1117", desen: new RegExp("(^|[^A-Z0-9])LM1117", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM1117 Datasheet SNOS412Q, Q, 7.3, 9.2.2.1", url: "https://www.ti.com/lit/ds/symlink/lm1117.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VOUT|VO|OUT|OUTPUT|V_OUT)$", "i"), karsi: null, enAz: 1e-05, onerilen: "10 µF tantal", zorunlu: true, ne: "Çıkışta en az 10 µF tantal gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, onerilen: "10 µF tantal", ne: "Girişe kondansatör önerilir" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enCok: 15, ne: "Önerilen giriş en çok 15 V" },
+  ] },
+  { ad: "LM317", desen: new RegExp("(^|[^A-Z0-9])LM317(?![LM])", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM317 Datasheet SLVS044Z, Z, 8.2.1, 8.4", url: "https://www.ti.com/lit/ds/symlink/lm317.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, enAz: 1e-07, onerilen: "100 nF ya da 1 µF", ne: "Süzgeç kondansatöründen uzaksa girişe en az 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^(ADJ|ADJUST|ADJ/GND)$", "i"), nereye: "herhangi", zorunlu: true, ne: "Çıkış gerilimini belirleyen iki direnç gerekir" },
+  ] },
+  { ad: "LM7805 / LM340-5", desen: new RegExp("(^|[^A-Z0-9])(LM7805|LM340[A-Z]*-?5)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM340 Datasheet SNOSBT0L, L, 6.6, 9, 10.1", url: "https://www.ti.com/lit/ds/symlink/lm340.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, onerilen: "220 nF", ne: "Süzgeç kondansatöründen uzaksa girişte gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^(VOUT|VO|OUT|OUTPUT|V_OUT)$", "i"), karsi: null, onerilen: "100 nF", ne: "Ani yük değişimleri için çıkışa 100 nF" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enAz: 7.5, ne: "Çıkışın düzgün kalması için girişte en az 7,5 V" },
+  ] },
+  { ad: "LP5907", desen: new RegExp("(^|[^A-Z0-9])LP5907", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LP5907 Datasheet SNVS798Q, Q, 5.3, 5.6, 7.2.2", url: "https://www.ti.com/lit/ds/symlink/lp5907.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, enAz: 7e-07, onerilen: "1 µF", zorunlu: true, ne: "Girişte en az 0,7 µF gerekir" },
+    { tur: "kondansator", bacak: new RegExp("^(VOUT|VO|OUT|OUTPUT|V_OUT)$", "i"), karsi: null, enAz: 7e-07, enCok: 1e-05, onerilen: "1 µF", zorunlu: true, ne: "Çıkışta 0,7–10 µF gerekir" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enAz: 2.2, enCok: 5.5, ne: "Önerilen giriş 2,2–5,5 V" },
+  ] },
+  { ad: "LM2596", desen: new RegExp("(^|[^A-Z0-9])LM2596", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM2596 Datasheet SNVS124G, G, 6, 7.3, 9.1.1", url: "https://www.ti.com/lit/ds/symlink/lm2596.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, onerilen: "düşük dirençli alüminyum ya da tantal", zorunlu: true, ne: "Girişte yongaya yakın kondansatör gerekir" },
+    { tur: "bagli", bacak: new RegExp("^(FB|FEEDBACK)$", "i"), nereye: "herhangi", ne: "Geri besleme ucu çıkışa ya da bölücüye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enAz: 4.5, enCok: 40, ne: "Önerilen giriş 4,5–40 V" },
+  ] },
+  { ad: "TPS54331", desen: new RegExp("(^|[^A-Z0-9])TPS54331", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, TPS54331 Datasheet SLVS839H, H, 5, 6.3, 7.3.5, 8.2.2", url: "https://www.ti.com/lit/ds/symlink/tps54331.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, onerilen: "10 µF", ne: "Girişe 10 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^(SS|SS/TR)$", "i"), karsi: null, enCok: 2.7e-08, onerilen: "en çok 27 nF", ne: "Yumuşak kalkış kondansatörü önerilir; 27 nF'ı aşmamalı" },
+    { tur: "bagli", bacak: new RegExp("^(EP|PAD|EPAD|PWRPAD|POWERPAD|THERMAL|GNDPAD)$", "i"), nereye: "toprak", zorunlu: true, ne: "Alt yüzey toprağa bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^COMP$", "i"), nereye: "herhangi", ne: "Denkleştirme elemanları COMP ile toprak arasına konur" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enAz: 3.5, enCok: 28, ne: "Önerilen giriş 3,5–28 V" },
+  ] },
+  { ad: "TPS563201 / 563208", desen: new RegExp("(^|[^A-Z0-9])TPS56320[18]", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, TPS563201 Datasheet SLVSD90B, B, 4, 5.3, 7.2.2", url: "https://www.ti.com/lit/ds/symlink/tps563201.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), karsi: null, enAz: 1e-05, onerilen: "en az 10 µF + 100 nF", ne: "Girişe 10 µF üstü seramik" },
+    { tur: "bagli", bacak: new RegExp("^EN$", "i"), nereye: "herhangi", zorunlu: true, ne: "EN yüksek seviyeye çekilmezse yonga çalışmaz" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VI|IN|INPUT|V_IN)$", "i"), enAz: 4.5, enCok: 17, ne: "Önerilen giriş 4,5–17 V" },
+  ] },
+  { ad: "TPS63020 / 63021", desen: new RegExp("(^|[^A-Z0-9])TPS6302[01]", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, TPS63020 Datasheet SLVS916I, I, Uç çizelgesi, uygulama bölümü", url: "https://www.ti.com/lit/ds/symlink/tps63020.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VINA$", "i"), karsi: null, onerilen: "100 nF", ne: "VINA ile toprak arasına 100 nF; 220 nF'ı aşmamalı" },
+    { tur: "kondansator", bacak: new RegExp("^VIN$", "i"), karsi: null, onerilen: "10 µF", ne: "Girişe 10 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^VOUT$", "i"), karsi: null, onerilen: "3 × 22 µF", ne: "Çıkışa üç adet 22 µF seramik" },
+    { tur: "bagli", bacak: new RegExp("^EN$", "i"), nereye: "herhangi", zorunlu: true, ne: "EN boşta bırakılamaz" },
+    { tur: "bagli", bacak: new RegExp("^PS/?_?SYNC$", "i"), nereye: "herhangi", zorunlu: true, ne: "PS/SYNC boşta bırakılamaz" },
+    { tur: "gerilim", bacak: new RegExp("^(VIN|VINA)$", "i"), enAz: 1.8, enCok: 5.5, ne: "Önerilen giriş 1,8–5,5 V" },
+  ] },
+  { ad: "BQ24074", desen: new RegExp("(^|[^A-Z0-9])BQ24074", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, BQ24074 Datasheet SLUS810N, N, 7, 8.3", url: "https://www.ti.com/lit/ds/symlink/bq24074.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^IN$", "i"), karsi: null, enAz: 1e-06, enCok: 1e-05, onerilen: "1–10 µF", ne: "Girişe 1–10 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^BAT$", "i"), karsi: null, enAz: 4.7e-06, enCok: 4.7e-05, onerilen: "4,7–47 µF", ne: "Pil ucuna 4,7–47 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^OUT$", "i"), karsi: null, enAz: 4.7e-06, enCok: 4.7e-05, onerilen: "4,7–47 µF", ne: "Çıkışa 4,7–47 µF seramik" },
+    { tur: "cekme", bacak: new RegExp("^ISET$", "i"), yon: "asagi", enAz: 590, enCok: 8900, onerilen: "590 Ω – 8,9 kΩ", zorunlu: true, ne: "Dolum akımı direnci; bağlanmazsa dolum yapılmaz" },
+    { tur: "cekme", bacak: new RegExp("^ILIM$", "i"), yon: "asagi", enAz: 1100, enCok: 8000, onerilen: "1,1–8 kΩ", zorunlu: true, ne: "Giriş akımı sınırı direnci; bağlanmazsa dolum yapılmaz" },
+    { tur: "bagli", bacak: new RegExp("^(EN1|EN2)$", "i"), nereye: "herhangi", zorunlu: true, ne: "EN1 ve EN2 bağlantısız bırakılamaz" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(CE)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", zorunlu: true, ne: "CE bağlantısız bırakılamaz" },
+    { tur: "bagli", bacak: new RegExp("^TS$", "i"), nereye: "herhangi", ne: "Isı algılayıcı yoksa TS ile toprak arasına 10 kΩ konur" },
+    { tur: "cekme", bacak: new RegExp("^[~{/]*N?(PGOOD|CHG)[}#]*(_?[NB])?$", "i"), yon: "yukari", enAz: 1000, enCok: 100000, onerilen: "1–100 kΩ", ne: "Açık savaklı durum çıkışı; okunacaksa yukarı çekilir" },
+    { tur: "gerilim", bacak: new RegExp("^IN$", "i"), enAz: 4.35, enCok: 10.2, ne: "Çalışma girişi 4,35–10,2 V" },
+  ] },
+  { ad: "SN65HVD230 / 231", desen: new RegExp("(^|[^A-Z0-9])(SN65)?HVD23[01]", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, SN65HVD230 Datasheet SLOS346O, O, 8.3, 10.4, 12", url: "https://www.ti.com/lit/ds/symlink/sn65hvd230.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VCC|VDD)$", "i"), karsi: null, onerilen: "100 nF", ne: "Besleme ucuna yakın 100 nF seramik" },
+    { tur: "bagli", bacak: new RegExp("^RS$", "i"), nereye: "herhangi", ne: "RS hızlı kip için toprağa, eğim ayarı için 10–100 kΩ ile toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(VCC|VDD)$", "i"), enAz: 3.0, enCok: 3.6, ne: "Önerilen besleme 3,0–3,6 V" },
+  ] },
+  { ad: "ADS1113 / 1114 / 1115", desen: new RegExp("(^|[^A-Z0-9])ADS111[345]", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, ADS1115 Datasheet SBAS444E, E, 4, 5.3, 7.5.1.1, 9.1.1, 10.2", url: "https://www.ti.com/lit/ds/symlink/ads1115.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VDD$", "i"), karsi: null, enAz: 1e-07, onerilen: "100 nF", zorunlu: true, ne: "VDD ucuna en az 100 nF konmalı" },
+    { tur: "bagli", bacak: new RegExp("^ADDR$", "i"), nereye: "herhangi", ne: "Adres seçimi; toprağa, VDD'ye, SDA'ya ya da SCL'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 2.0, enCok: 5.5, ne: "Önerilen besleme 2,0–5,5 V" },
+  ] },
+  { ad: "INA219", desen: new RegExp("(^|[^A-Z0-9])INA219", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, INA219 Datasheet SBOS448G, G, 8.3.1, 8.5.5.1, 9.2", url: "https://www.ti.com/lit/ds/symlink/ina219.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VS|VS\\+|VCC)$", "i"), karsi: null, onerilen: "100 nF", ne: "Beslemeye yakın 100 nF seramik" },
+    { tur: "bagli", bacak: new RegExp("^A[01]$", "i"), nereye: "herhangi", ne: "Adres ucu toprağa, VS'ye, SDA'ya ya da SCL'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(VS|VS\\+|VCC)$", "i"), enAz: 3.0, enCok: 5.5, ne: "Besleme 3,0–5,5 V" },
+  ] },
+  { ad: "PCF8574", desen: new RegExp("(^|[^A-Z0-9])PCF8574(?!A)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|LCD", "i"), kaynak: "Texas Instruments, PCF8574 Datasheet SCPS068K, K, 4, 5.3, 7.3.1, 8.2.2, 8.4.1", url: "https://www.ti.com/lit/ds/symlink/pcf8574.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VCC|VDD)$", "i"), karsi: null, ne: "Besleme ucuna yakın kondansatör önerilir (değer verilmemiş)" },
+    { tur: "bagli", bacak: new RegExp("^A[0-2]$", "i"), nereye: "herhangi", ne: "Adres uçları doğrudan VCC'ye ya da toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(VCC|VDD)$", "i"), enAz: 2.5, enCok: 6.0, ne: "Önerilen besleme 2,5–6,0 V" },
+  ] },
+  { ad: "TCA9548A", desen: new RegExp("(^|[^A-Z0-9])TCA9548A", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, TCA9548A Datasheet SCPS207H, H, 4, 5.3, 7.4.1, 7.5.1, 8.4.1", url: "https://www.ti.com/lit/ds/symlink/tca9548a.pdf", kurallar: [
+    { tur: "cekme", bacak: new RegExp("^[~{/]*N?(RESET|RST)[}#]*(_?[NB])?$", "i"), yon: "yukari", zorunlu: true, ne: "RESET, VCC'ye direnç üzerinden bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^A[0-2]$", "i"), nereye: "herhangi", ne: "Adres uçları doğrudan VCC'ye ya da toprağa bağlanır" },
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, ne: "Besleme ucuna yakın kondansatör önerilir (değer verilmemiş)" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 1.65, enCok: 5.5, ne: "Önerilen besleme 1,65–5,5 V" },
+  ] },
+  { ad: "74HC595", desen: new RegExp("(^|[^A-Z0-9])(SN|CD)?74HC595", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, SN74HC595 Datasheet SCLS041J, J, 6.3, 10, 11.1", url: "https://www.ti.com/lit/ds/symlink/sn74hc595.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "100 nF", ne: "Besleme ucuna 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^([~{/]*(OE|G|SRCLR|MR)[}#]*|SER|SRCLK|RCLK|DS|SHCP|STCP)$", "i"), nereye: "herhangi", zorunlu: true, ne: "Kullanılmayan girişler VCC'ye ya da toprağa bağlanmalı, boş kalamaz" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 2.0, enCok: 6.0, ne: "Önerilen besleme 2,0–6,0 V" },
+  ] },
+  { ad: "DRV8833", desen: new RegExp("(^|[^A-Z0-9])DRV8833", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, DRV8833 Datasheet SLVSAR1E, E, 5, 6.3, 7.3.3, 7.3.4, 10.1", url: "https://www.ti.com/lit/ds/symlink/drv8833.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VM$", "i"), karsi: null, onerilen: "10 µF", ne: "Motor beslemesine 10 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^VINT$", "i"), karsi: null, onerilen: "2,2 µF", ne: "VINT ile toprak arasına 2,2 µF" },
+    { tur: "kondansator", bacak: new RegExp("^VCP$", "i"), karsi: new RegExp("^VM$", "i"), onerilen: "10 nF", zorunlu: true, ne: "VCP ile VM arasına 10 nF konmalı" },
+    { tur: "bagli", bacak: new RegExp("^[AB]ISEN$", "i"), nereye: "herhangi", ne: "Akım direncine, akım denetimi yoksa doğrudan toprağa bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(SLEEP)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", ne: "Düşükken yonga uyur; çalışması için yüksek seviye gerekir" },
+    { tur: "gerilim", bacak: new RegExp("^VM$", "i"), enAz: 2.7, enCok: 10.8, ne: "Önerilen motor beslemesi 2,7–10,8 V" },
+  ] },
+  { ad: "DRV8825", desen: new RegExp("(^|[^A-Z0-9])DRV8825", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|STEPSTICK", "i"), kaynak: "Texas Instruments, DRV8825 Datasheet SLVSA73F, F, 5, 7.3, 8.3.6, 10.1, 11.1", url: "https://www.ti.com/lit/ds/symlink/drv8825.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VM[AB]$", "i"), karsi: null, onerilen: "uca yakın 100 nF + toplu kondansatör", zorunlu: true, ne: "Motor beslemesine toplu kondansatör konmalı; her uca ayrıca 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^VMA$", "i"), nereye: new RegExp("^VMB$", "i"), zorunlu: true, ne: "VMA ve VMB aynı beslemeye bağlanmalı" },
+    { tur: "kondansator", bacak: new RegExp("^V3P3OUT$", "i"), karsi: null, onerilen: "470 nF", ne: "V3P3OUT ile toprak arasına 470 nF" },
+    { tur: "kondansator", bacak: new RegExp("^CP1$", "i"), karsi: new RegExp("^CP2$", "i"), onerilen: "10 nF", ne: "CP1 ile CP2 arasına 10 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VCP$", "i"), karsi: new RegExp("^VM[AB]?$", "i"), onerilen: "100 nF (yanında 1 MΩ)", ne: "VCP ile motor beslemesi arasına 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(SLEEP)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", zorunlu: true, ne: "Çalışması için yüksek sürülmeli" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(RESET)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", zorunlu: true, ne: "Çalışması için yüksek sürülmeli" },
+    { tur: "bagli", bacak: new RegExp("^[AB]VREF$", "i"), nereye: "herhangi", ne: "Akım başvuru girişi bağlanır (1–3,5 V)" },
+    { tur: "bagli", bacak: new RegExp("^ISEN[AB]$", "i"), nereye: "herhangi", ne: "Akım algılama direncine bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VM[AB]$", "i"), enAz: 8.2, enCok: 45, ne: "Önerilen motor beslemesi 8,2–45 V" },
+  ] },
+  { ad: "NE555 / NA555 / SA555", desen: new RegExp("(^|[^A-Z0-9])(NE|NA|SA)555", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, NE555 Datasheet SLFS022K, K, 5.3, 6.3.1, 6.3.2, 7.3", url: "https://www.ti.com/lit/ds/symlink/ne555.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(CONT|CV|CTRL|CONTROL)$", "i"), karsi: null, onerilen: "10 nF", ne: "Denetim ucundan toprağa 10 nF çalışmayı iyileştirebilir" },
+    { tur: "kondansator", bacak: new RegExp("^(VCC|V\\+)$", "i"), karsi: null, onerilen: "100 nF", ne: "Besleme ucuna 100 nF kuvvetle önerilir" },
+    { tur: "bagli", bacak: new RegExp("^[~{]*(RESET|RST|R)[}]*$", "i"), nereye: "herhangi", ne: "Kullanılmıyorsa VCC'ye bağlanır; boş kalırsa yanlış tetiklenebilir" },
+    { tur: "gerilim", bacak: new RegExp("^(VCC|V\\+)$", "i"), enAz: 4.5, enCok: 16, ne: "Önerilen besleme 4,5–16 V" },
+  ] },
+  { ad: "LM386N-4", desen: new RegExp("(^|[^A-Z0-9])LM386N-?4", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM386 Datasheet SNAS545D, D, 6.3, 6.5, 9, 10", url: "https://www.ti.com/lit/ds/symlink/lm386.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VS|V\\+|VCC)$", "i"), karsi: null, ne: "Besleme ucuna yakın kondansatör (değer verilmemiş)" },
+    { tur: "kondansator", bacak: new RegExp("^(BYPASS|BYP)$", "i"), karsi: null, onerilen: "10 µF", ne: "Besleme gürültüsünü azaltmak için 10 µF (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(VS|V\\+|VCC)$", "i"), enAz: 5, enCok: 18, ne: "Çalışma beslemesi 5–18 V" },
+  ] },
+  { ad: "LM386", desen: new RegExp("(^|[^A-Z0-9])LM386(?!N-?4)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, LM386 Datasheet SNAS545D, D, 6.3, 6.5, 9, 10", url: "https://www.ti.com/lit/ds/symlink/lm386.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VS|V\\+|VCC)$", "i"), karsi: null, ne: "Besleme ucuna yakın kondansatör (değer verilmemiş)" },
+    { tur: "kondansator", bacak: new RegExp("^(BYPASS|BYP)$", "i"), karsi: null, onerilen: "10 µF", ne: "Besleme gürültüsünü azaltmak için 10 µF (şekilden okundu)" },
+    { tur: "gerilim", bacak: new RegExp("^(VS|V\\+|VCC)$", "i"), enAz: 4, enCok: 12, ne: "Çalışma beslemesi 4–12 V" },
+  ] },
+  { ad: "PCM5100A / 5101A / 5102A", desen: new RegExp("(^|[^A-Z0-9])PCM510[012]A", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, PCM5102A Datasheet SLAS859C, C, 7, 8.3, 9.3.3, 9.3.5.3, 10.1", url: "https://www.ti.com/lit/ds/symlink/pcm5102a.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^CAPP$", "i"), karsi: new RegExp("^CAPM$", "i"), onerilen: "2,2 µF", ne: "CAPP ile CAPM arasına 2,2 µF" },
+    { tur: "kondansator", bacak: new RegExp("^VNEG$", "i"), karsi: null, ne: "Eksi besleme ucuna kondansatör (değer metinden okunamadı)" },
+    { tur: "kondansator", bacak: new RegExp("^LDOO$", "i"), karsi: null, onerilen: "100 nF", ne: "LDOO ile toprak arasına 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^(AVDD|CPVDD|DVDD)$", "i"), karsi: null, onerilen: "100 nF + 10 µF", ne: "Her besleme ucuna 100 nF ve 10 µF" },
+    { tur: "bagli", bacak: new RegExp("^SCK$", "i"), nereye: "herhangi", ne: "Dış ana saat yoksa SCK toprakta tutulur" },
+    { tur: "bagli", bacak: new RegExp("^XSMT$", "i"), nereye: "herhangi", ne: "Kullanılmıyorsa doğrudan AVDD'ye bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^AVDD$", "i"), enAz: 3.0, enCok: 3.46, ne: "Önerilen besleme 3,0–3,46 V" },
+    { tur: "gerilim", bacak: new RegExp("^CPVDD$", "i"), enAz: 3.1, enCok: 3.46, ne: "Önerilen besleme 3,1–3,46 V" },
+    { tur: "gerilim", bacak: new RegExp("^DVDD$", "i"), enAz: 1.65, enCok: 3.46, ne: "1,8 V ya da 3,3 V düzeni" },
+  ] },
+  { ad: "TPA3116D2 / 3118D2 / 3130D2", desen: new RegExp("(^|[^A-Z0-9])TPA31(16|18|30)D2", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Texas Instruments, TPA3116D2 Datasheet SLOS708G, G, 5, 6.3, 7.3.3–7.3.6, 8.2.2, 10.1", url: "https://www.ti.com/lit/ds/symlink/tpa3116d2.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^GVDD$", "i"), karsi: null, onerilen: "1 µF", ne: "GVDD ile toprak arasına 1 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^PVCC$", "i"), karsi: null, onerilen: "100 nF–1 µF + 220 pF–1 nF + 100 µF", ne: "Güç beslemesine küçük, orta ve toplu kondansatörler" },
+    { tur: "kondansator", bacak: new RegExp("^BSPL$", "i"), karsi: new RegExp("^OUTPL$", "i"), onerilen: "220 nF", ne: "Yükseltme kondansatörü: BSPL ile OUTPL arasına 220 nF" },
+    { tur: "kondansator", bacak: new RegExp("^BSNL$", "i"), karsi: new RegExp("^OUTNL$", "i"), onerilen: "220 nF", ne: "Yükseltme kondansatörü: BSNL ile OUTNL arasına 220 nF" },
+    { tur: "kondansator", bacak: new RegExp("^BSPR$", "i"), karsi: new RegExp("^OUTPR$", "i"), onerilen: "220 nF", ne: "Yükseltme kondansatörü: BSPR ile OUTPR arasına 220 nF" },
+    { tur: "kondansator", bacak: new RegExp("^BSNR$", "i"), karsi: new RegExp("^OUTNR$", "i"), onerilen: "220 nF", ne: "Yükseltme kondansatörü: BSNR ile OUTNR arasına 220 nF" },
+    { tur: "bagli", bacak: new RegExp("^[~{]*SDZ?[}]*$", "i"), nereye: "herhangi", ne: "Boş bırakılması önerilmez; çalışırken yüksek tutulur" },
+    { tur: "bagli", bacak: new RegExp("^PLIMIT$", "i"), nereye: "herhangi", ne: "Güç sınırı istenmiyorsa GVDD'ye bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^(EP|PAD|EPAD|PWRPAD|POWERPAD|THERMAL|GNDPAD)$", "i"), nereye: "toprak", ne: "Alt yüzey toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(PVCC|AVCC)$", "i"), enAz: 4.5, enCok: 26, ne: "Önerilen besleme 4,5–26 V" },
+  ] },
+  { ad: "PCA9685", desen: new RegExp("(^|[^A-Z0-9])PCA9685", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|HAT", "i"), kaynak: "NXP Semiconductors, PCA9685 Product data sheet, Rev. 4, Çizelge 3, 7.1.1, 8, Çizelge 14", url: "https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^EXTCLK$", "i"), nereye: "herhangi", zorunlu: true, ne: "Dış saat kullanılmıyorsa toprağa bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^A[0-5]$", "i"), nereye: "herhangi", zorunlu: true, ne: "Adres uçlarında iç direnç yok; yüksek ya da düşük seviyeye bağlanmalı" },
+    { tur: "gerilim", bacak: new RegExp("^(VDD|VCC)$", "i"), enAz: 2.3, enCok: 5.5, ne: "Önerilen besleme 2,3–5,5 V" },
+  ] },
+  { ad: "TJA1051", desen: new RegExp("(^|[^A-Z0-9])TJA1051", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "NXP Semiconductors, TJA1051 Product data sheet, Rev. 9, 6.2, 7.3, 10", url: "https://www.nxp.com/docs/en/data-sheet/TJA1051.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^VIO$", "i"), nereye: "herhangi", ne: "VIO, denetleyicinin beslemesine bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 4.5, enCok: 5.5, ne: "Önerilen besleme 4,5–5,5 V" },
+    { tur: "gerilim", bacak: new RegExp("^VIO$", "i"), enAz: 2.8, enCok: 5.5, ne: "Uç beslemesi 2,8–5,5 V" },
+  ] },
+  { ad: "PCF8563", desen: new RegExp("(^|[^A-Z0-9])PCF8563", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "NXP Semiconductors, PCF8563 Product data sheet, Rev. 11.1, Çizelge 3, 9, 14, Çizelge 29", url: "https://www.nxp.com/docs/en/data-sheet/PCF8563.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VDD$", "i"), karsi: null, onerilen: "100 nF", ne: "Besleme ucuna 100 nF (örnek devre şekli)" },
+    { tur: "bos", bacak: new RegExp("^(NC|N\\.C\\.)$", "i"), zorunlu: true, ne: "Bağlantısız uç; bir yere bağlanmamalı" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 1.8, enCok: 5.5, ne: "Haberleşme açıkken 1,8–5,5 V" },
+  ] },
+  { ad: "DS18B20", desen: new RegExp("(^|[^A-Z0-9])DS18B20(?!-PAR)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Analog Devices, DS18B20 Data Sheet 19-7487, Rev 6, Uç çizelgesi, besleme bölümü, Şekil 3, 12", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/DS18B20.pdf", kurallar: [
+    { tur: "cekme", bacak: new RegExp("^(DQ|DATA)$", "i"), yon: "yukari", onerilen: "4,7 kΩ", zorunlu: true, ne: "Veri hattına yaklaşık 5 kΩ yukarı çekme direnci gerekir" },
+    { tur: "bagli", bacak: new RegExp("^(VDD|VCC)$", "i"), nereye: "herhangi", zorunlu: true, ne: "Beslemeye, iki telli kullanımda toprağa bağlanmalı; boş kalamaz" },
+    { tur: "gerilim", bacak: new RegExp("^(VDD|VCC)$", "i"), enAz: 3.0, enCok: 5.5, ne: "Besleme 3,0–5,5 V (toprağa bağlıysa aranmaz)" },
+  ] },
+  { ad: "DS3231", desen: new RegExp("(^|[^A-Z0-9])DS3231(?!M)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|ZS-042", "i"), kaynak: "Analog Devices (Maxim), DS3231 Data Sheet 19-5170, Rev 10, Uç açıklamaları, önerilen çalışma koşulları", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/DS3231.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, enAz: 1e-07, enCok: 1e-06, onerilen: "100 nF – 1 µF", ne: "VCC ucuna 100 nF–1 µF" },
+    { tur: "bagli", bacak: new RegExp("^(NC|N\\.C\\.)$", "i"), nereye: "toprak", zorunlu: true, ne: "Kullanılmayan uçların hepsi toprağa bağlanmalı" },
+    { tur: "bagli", bacak: new RegExp("^VBAT$", "i"), nereye: "herhangi", ne: "Pil yoksa VBAT toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 2.3, enCok: 5.5, ne: "Besleme 2,3–5,5 V" },
+    { tur: "gerilim", bacak: new RegExp("^VBAT$", "i"), enAz: 2.3, enCok: 5.5, ne: "Yedek besleme 2,3–5,5 V" },
+  ] },
+  { ad: "MAX98357A / B", desen: new RegExp("(^|[^A-Z0-9])MAX98357", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Analog Devices (Maxim), MAX98357A/MAX98357B Data Sheet 19-6779, Rev 16, Uç açıklamaları, SD_MODE, elektriksel değerler", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX98357A-MAX98357B.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VDD$", "i"), karsi: null, onerilen: "100 nF + 10 µF", ne: "Besleme ucuna 100 nF ve 10 µF" },
+    { tur: "bagli", bacak: new RegExp("^[~{]*SD_MODE[}#]*$", "i"), nereye: "herhangi", ne: "Boş kalırsa içeriden düşüğe çekilir ve yonga kapalı kalır" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 2.5, enCok: 5.5, ne: "Besleme 2,5–5,5 V" },
+  ] },
+  { ad: "MAX481–MAX491 / MAX1487", desen: new RegExp("(^|[^A-Z0-9])MAX(48[135789]|49[01]|1487)(?!E)", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Analog Devices (Maxim), MAX481/483/485/487–491/MAX1487 Data Sheet 19-0122, Rev 10, Elektriksel değerler", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX1487-MAX491.pdf", kurallar: [
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 4.75, enCok: 5.25, ne: "Belgedeki çalışma beslemesi 4,75–5,25 V" },
+  ] },
+  { ad: "TMC2209", desen: new RegExp("(^|[^A-Z0-9])TMC2209", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|STEPSTICK|SILENTSTEPSTICK|BTT|BIGTREETECH", "i"), kaynak: "Analog Devices (Trinamic), TMC2209 Datasheet, Rev. 1.09, 2.2, 3.1, 3.3", url: "https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^5VOUT$", "i"), karsi: null, enAz: 2.2e-06, enCok: 4.7e-06, onerilen: "2,2–4,7 µF", ne: "5VOUT ile toprak arasına yakın 2,2–4,7 µF seramik" },
+    { tur: "kondansator", bacak: new RegExp("^CPO$", "i"), karsi: new RegExp("^CPI$", "i"), onerilen: "22 nF", ne: "CPO ile CPI arasına 22 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VCP$", "i"), karsi: new RegExp("^VS$", "i"), onerilen: "100 nF", ne: "VCP ile VS arasına 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VS$", "i"), karsi: null, enAz: 0.0001, onerilen: "en az 100 µF", ne: "Motor beslemesine sürücüye yakın en az 100 µF" },
+    { tur: "kondansator", bacak: new RegExp("^VCC_IO$", "i"), karsi: null, onerilen: "100 nF", ne: "Uç beslemesine 100 nF (örnek devre şekli)" },
+    { tur: "bagli", bacak: new RegExp("^BR[AB]$", "i"), nereye: "herhangi", ne: "Akım direncine ya da doğrudan toprağa bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^CLK$", "i"), nereye: "herhangi", ne: "İç saat için toprağa bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^(EP|PAD|EPAD|PWRPAD|POWERPAD|THERMAL|GNDPAD)$", "i"), nereye: "toprak", ne: "Alt yüzey toprak yüzeyine bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VS$", "i"), enAz: 4.75, enCok: 29, ne: "Motor beslemesi 4,75–29 V" },
+    { tur: "gerilim", bacak: new RegExp("^VCC_IO$", "i"), enAz: 3.3, enCok: 5.0, ne: "Uç beslemesi 3,3–5 V" },
+  ] },
+  { ad: "BME280", desen: new RegExp("(^|[^A-Z0-9])BME280", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|GY-", "i"), kaynak: "Bosch Sensortec, BME280 Data sheet BST-BME280-DS002, 1.24, 1.1, 6.1, 6.2, 7.2", url: "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf", kurallar: [
+    { tur: "bagli", bacak: new RegExp("^CSB?$", "i"), nereye: "herhangi", zorunlu: true, ne: "I²C için VDDIO'ya bağlanmalı, SPI'da seçme hattıdır; boş kalamaz" },
+    { tur: "bagli", bacak: new RegExp("^(SDO|SDO/ADDR)$", "i"), nereye: "herhangi", zorunlu: true, ne: "SDO boşta bırakılamaz; toprağa ya da VDDIO'ya bağlanır" },
+    { tur: "kondansator", bacak: new RegExp("^(VDD|VDDIO)$", "i"), karsi: null, onerilen: "100 nF", ne: "VDD ve VDDIO uçlarının her birine 100 nF" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 1.71, enCok: 3.6, ne: "Besleme 1,71–3,6 V" },
+    { tur: "gerilim", bacak: new RegExp("^VDDIO$", "i"), enAz: 1.2, enCok: 3.6, ne: "Uç beslemesi 1,2–3,6 V" },
+  ] },
+  { ad: "MCP73831 / 73832", desen: new RegExp("(^|[^A-Z0-9])MCP7383[12]", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Microchip, belge kopyası (SparkFun), MCP73831/2 Data Sheet DS20001984, H, 1.0, 3.1–3.5, 6.1.1.4", url: "https://cdn.sparkfun.com/assets/2/c/c/5/a/MCP73831.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VDD|VIN)$", "i"), karsi: null, enAz: 4.7e-06, onerilen: "en az 4,7 µF", ne: "Girişe en az 4,7 µF" },
+    { tur: "kondansator", bacak: new RegExp("^VBAT$", "i"), karsi: null, enAz: 4.7e-06, onerilen: "en az 4,7 µF", ne: "Pil yokken de kararlılık için en az 4,7 µF" },
+    { tur: "cekme", bacak: new RegExp("^PROG$", "i"), yon: "asagi", enAz: 2000, enCok: 67000, onerilen: "2–67 kΩ", ne: "Dolum akımı direnci; bağlanmazsa yonga dolumu durdurur" },
+    { tur: "bagli", bacak: new RegExp("^(EP|PAD|EPAD|PWRPAD|POWERPAD|THERMAL|GNDPAD)$", "i"), nereye: "toprak", zorunlu: true, ne: "Alt yüzey VSS'ye bağlanmalı" },
+    { tur: "gerilim", bacak: new RegExp("^(VDD|VIN)$", "i"), enAz: 3.75, enCok: 6.0, ne: "Çalışma girişi 3,75–6,0 V" },
+  ] },
+  { ad: "TP4056", desen: new RegExp("(^|[^A-Z0-9])TP4056", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|TC4056", "i"), kaynak: "NanJing Top Power ASIC, belge kopyası (DFRobot), TP4056 veri sayfası (Çince), REV_2.1, Uç açıklamaları, akım çizelgesi, uygulama notları", url: "https://img.dfrobot.com.cn/wiki/none/c9d92075401b67037aa49613bbffbdb2.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^(VCC|VIN|IN\\+)$", "i"), karsi: null, onerilen: "10 µF", ne: "Girişe 10 µF" },
+    { tur: "kondansator", bacak: new RegExp("^BAT$", "i"), karsi: null, onerilen: "10 µF", ne: "Pil ucuna 10 µF" },
+    { tur: "cekme", bacak: new RegExp("^PROG$", "i"), yon: "asagi", onerilen: "1,1–30 kΩ (1,2 kΩ ≈ 900 mA)", ne: "Dolum akımını belirleyen direnç" },
+    { tur: "bagli", bacak: new RegExp("^CE$", "i"), nereye: "herhangi", ne: "Dolum için CE yüksek seviyede olmalı" },
+    { tur: "bagli", bacak: new RegExp("^TEMP$", "i"), nereye: "herhangi", ne: "Isı algılayıcı yoksa doğrudan toprağa bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(CHRG|STDBY)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", ne: "Kullanılmayan durum çıkışı toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^(VCC|VIN|IN\\+)$", "i"), enAz: 4.2, enCok: 8.0, ne: "Çalışma girişi 4,2–8,0 V" },
+  ] },
+  { ad: "A4988", desen: new RegExp("(^|[^A-Z0-9])A4988", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT|STEPSTICK", "i"), kaynak: "Allegro MicroSystems, belge kopyası (Pololu), A4988 Datasheet 4988-DS, Rev. 5, Uç açıklamaları, işlev açıklaması, elektriksel değerler", url: "https://www.pololu.com/file/0J450/a4988_DMOS_microstepping_driver_with_translator.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VREG$", "i"), karsi: null, onerilen: "220 nF", ne: "VREG ile toprak arasına 220 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VCP$", "i"), karsi: new RegExp("^VBB\\d?$", "i"), onerilen: "100 nF", ne: "VCP ile VBB arasına 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^CP1$", "i"), karsi: new RegExp("^CP2$", "i"), onerilen: "100 nF", ne: "CP1 ile CP2 arasına 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VBB\\d?$", "i"), karsi: null, onerilen: "100 µF + seramik", ne: "Motor beslemesine toplu ve seramik kondansatör" },
+    { tur: "kondansator", bacak: new RegExp("^VDD$", "i"), karsi: null, ne: "Mantık beslemesine yakın seramik (değer verilmemiş)" },
+    { tur: "bagli", bacak: new RegExp("^ROSC$", "i"), nereye: "herhangi", ne: "VDD'ye, toprağa ya da direnç üzerinden toprağa bağlanır" },
+    { tur: "bagli", bacak: new RegExp("^[~{/]*N?(RESET|SLEEP)[}#]*(_?[NB])?$", "i"), nereye: "herhangi", ne: "Çalışması için yüksek seviyede olmalı" },
+    { tur: "gerilim", bacak: new RegExp("^VBB\\d?$", "i"), enAz: 8, enCok: 35, ne: "Motor beslemesi 8–35 V" },
+    { tur: "gerilim", bacak: new RegExp("^VDD$", "i"), enAz: 3.0, enCok: 5.5, ne: "Mantık beslemesi 3,0–5,5 V" },
+  ] },
+  { ad: "TB6612FNG", desen: new RegExp("(^|[^A-Z0-9])TB6612", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Toshiba, belge kopyası (SparkFun), TB6612FNG veri sayfası 2007-06-30, yazmıyor, Uç çizelgesi, çalışma aralığı, örnek devre", url: "https://cdn.sparkfun.com/datasheets/Robotics/TB6612FNG.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VM\\d?$", "i"), karsi: null, onerilen: "10 µF + 100 nF", ne: "Motor beslemesine yakın 10 µF ve 100 nF" },
+    { tur: "kondansator", bacak: new RegExp("^VCC$", "i"), karsi: null, onerilen: "10 µF + 100 nF", ne: "Mantık beslemesine yakın 10 µF ve 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^(STBY|STANDBY)$", "i"), nereye: "herhangi", ne: "İçeriden düşüğe çekili; çalışması için yüksek seviye gerekir" },
+    { tur: "gerilim", bacak: new RegExp("^VM\\d?$", "i"), enAz: 4.5, enCok: 13.5, ne: "Önerilen motor beslemesi 4,5–13,5 V" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 2.7, enCok: 5.5, ne: "Mantık beslemesi 2,7–5,5 V" },
+  ] },
+  { ad: "L298N / L298P", desen: new RegExp("(^|[^A-Z0-9])L298(N|P|HN)?(?![A-Z0-9])", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "STMicroelectronics, L298 Datasheet DS0218, Rev 5, Çizelge 3, 4, 5.2", url: "https://www.st.com/resource/en/datasheet/l298.pdf", kurallar: [
+    { tur: "kondansator", bacak: new RegExp("^VS$", "i"), karsi: null, onerilen: "100 nF", zorunlu: true, ne: "Motor beslemesi ile toprak arasına 100 nF konmalı" },
+    { tur: "kondansator", bacak: new RegExp("^VSS$", "i"), karsi: null, onerilen: "100 nF", zorunlu: true, ne: "Mantık beslemesi (bu yongada VSS toprak değildir) ile toprak arasına 100 nF" },
+    { tur: "bagli", bacak: new RegExp("^(CURRENT[ _]SENSING|SENSE|SENS)[ _]?[AB]$", "i"), nereye: "herhangi", ne: "Akım algılama ucu dirençle toprağa bağlanır" },
+    { tur: "gerilim", bacak: new RegExp("^VS$", "i"), enCok: 46, ne: "Motor beslemesi en çok 46 V" },
+    { tur: "gerilim", bacak: new RegExp("^VSS$", "i"), enAz: 4.5, enCok: 7.0, ne: "Mantık beslemesi 4,5–7,0 V" },
+  ] },
+  { ad: "W25Q128JV", desen: new RegExp("(^|[^A-Z0-9])W25Q128JV", "i"), haric: new RegExp("MODULE|MODUL|BREAKOUT|ADAFRUIT|SPARKFUN|POLOLU|SHIELD|GROVE|DFROBOT", "i"), kaynak: "Winbond, belge kopyası (SparkFun), W25Q128JV veri sayfası, Rev F, 1, 4.1, 6.5.1", url: "https://cdn.sparkfun.com/assets/7/2/4/9/e/w25q128jv.pdf", kurallar: [
+    { tur: "cekme", bacak: new RegExp("^[~{/]*CS[}#]*(\\/SS)?$", "i"), yon: "yukari", ne: "Açılışta CS'nin beslemeyi izlemesi için yukarı çekme direnci kullanılabilir" },
+    { tur: "gerilim", bacak: new RegExp("^VCC$", "i"), enAz: 2.7, enCok: 3.6, ne: "Besleme 2,7–3,6 V" },
+  ] },
+];
+
+return { ONERILER };
+})();
+// ===== src/kurallar_belge.mjs
+__m["src/kurallar_belge.mjs"] = (function () {
+// Üretici belgesinden okunmuş bilgiyle karşılaştırma: bacak adları (T92), istenen ve önerilen çevre parçaları (T96), besleme aralığı (T97).
+// Belgenin önerisi bir hata kanıtı değildir: hiçbir bulgu "Hata" ya da "Kesin" yazılmaz; belgenin "gerekir" dediği eksikler en çok uyarı,
+// yalnız önerdikleri öneridir. Kartın başka yerinde olabilecek parça için "yok" değil "bulunamadı" denir.
+const { DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
+const { direncOku, kondansatorOku } = __m["src/parca_tani.mjs"];
+const { karsilastir, cip } = __m["src/kitaplik_esle.mjs"];
+const { resmiKilifMi } = __m["src/kitaplik.mjs"];
+const { bacakNumaralariniAc } = __m["src/sema_oku.mjs"];
+const { BELGELER } = __m["src/belge_bacaklari.mjs"];
+const { ONERILER } = __m["src/belge_onerileri.mjs"];
+
+const PARCA_NO_ALANI = /^(mpn|mfr[ ._-]?part.*|manufacturer[ ._-]?part.*|manufacturer[ ._-]?pn|part[ ._-]?(number|no\.?)|partnumber|üretici.*(kod|no).*|parça.*(kod|no).*)$/i;
+const INCE_GOVDE = /(^|[^A-Z])H?[TMVSQ]S?SOP|MSOP|UMAX/i;
+const KUCUK_PARCA = 8, EN_AZ_UYUM = 0.5;       // P01 ile aynı ölçüt: çoğu bacağı uymayan büyük parça başka bir kılıf sayılır
+const DEGER_PAYI = 0.8;                        // belgedeki en az değerin %80'i yeterli sayılır (standart değer dizisi, tolerans)
+
+const sadeAd = (ad) => cip(ad).replace(/\{SLASH\}/g, '/');
+const adlari = (ad) => { const t = sadeAd(ad); return [t, String(ad ?? ''), ...t.split(/[/(),|]+/).filter(Boolean)]; };
+const simgeAdi = (so) => (so.sembol.libId || '').split(':').pop();
+
+/** Parçanın adının geçtiği yerler. Değerde başka bir parça numarası yazıyorsa simge adına bakılmaz. */
+function adlar(so) {
+  const l = [String(so.deger ?? '')];
+  for (const [ad, o] of so.sembol.ozellikler ?? []) if (PARCA_NO_ALANI.test(ad.trim()) && o?.deger) l.push(String(o.deger));
+  const d = cip(so.deger), s = cip(simgeAdi(so));
+  if (!/\d/.test(d) || s.startsWith(d) || d.startsWith(s)) l.push(simgeAdi(so));
+  return l;
+}
+
+// ================================================================ T92: bacak adları üretici belgesiyle uyuşuyor mu?
+function simgeBacaklari(so) {
+  const m = new Map();
+  for (const p of so.lib.parcalar) for (const b of p.bacaklar) for (const n of bacakNumaralariniAc(b.numara)) if (n && !m.has(n)) m.set(n, { numara: n, ad: b.ad === '~' ? '' : b.ad, tur: b.tur });
+  return [...m.values()];
+}
+const duzenler = new WeakMap();
+const duzeni = (k) => { let d = duzenler.get(k); if (!d) { d = new Map(Object.entries(k.bacaklar).map(([n, ad]) => [n, { ad, tur: '' }])); duzenler.set(k, d); } return d; };
+
+/** Şemadaki kılıfa uyan kayıt; kılıf yazılmamışsa ancak parçanın tek kılıfı varsa. */
+function kilifSec(r, so, bacakSayisi) {
+  const ad = String(so.kilif ?? '').split(':').pop();
+  if (!ad) return r.tekKilif && r.kiliflar.length === 1 ? r.kiliflar[0] : null;
+  const k = r.kiliflar.find((x) => x.desen.test(ad));
+  if (!k || (!r.modul && INCE_GOVDE.test(ad) && !INCE_GOVDE.test(k.ad))) return null;
+  return Math.abs(duzeni(k).size - bacakSayisi) <= Math.max(1, Math.round(bacakSayisi * 0.2)) ? k : null;
+}
+
+/**
+ * KiCad kitaplığının da tanımadığı parçaların bacak adlarını üretici belgesinden okunan tabloyla karşılaştırır.
+ * @returns {{karsilastirilan:Set<object>, notlar:string[]}}
+ */
+function belgeBacaklari(c, parcalar) {
+  const r = { karsilastirilan: new Set(), notlar: [] }, farklar = new Map();
+  for (const so of parcalar) {
+    const l = adlar(so), kayit = BELGELER.find((x) => l.some((m) => x.desen.test(m)));
+    if (!kayit) continue;
+    const bacaklar = simgeBacaklari(so), k = kilifSec(kayit, so, bacaklar.length);
+    if (!k) continue;
+    const s = karsilastir(bacaklar, duzeni(k)), bilinen = s.uyan + s.celisen.length;
+    if (!s.uyan && !s.degisen.length) continue;
+    // Hazır modülün uç numarasını simgeyi çizen verir; kılıf da aynı kişinin çizimiyse ters sıra kendi içinde tutarlıdır.
+    if (s.degisen.length && kayit.modul && so.kilif && !resmiKilifMi(so.kilif)) {
+      r.notlar.push(`${so.ref} (${so.deger || simgeAdi(so)}): simgedeki uç sırası ${kayit.ad} belgesinden farklı; ancak kılıf ("${so.kilif}") özel çizilmiş ve kendi numaralamasını kullanıyor olabilir. Kartta uç adlarının modülün üstündeki yazılarla karşı karşıya geldiğini denetleyin.`);
+      continue;
+    }
+    if (s.degisen.length && (kayit.degisir || (bacaklar.length > KUCUK_PARCA && s.uyan < bilinen * EN_AZ_UYUM))) {
+      r.notlar.push(`${so.ref} (${so.deger}): simgedeki bacak sırası okunan üretici belgesinden (${kayit.ad}, ${k.ad}) farklı; ${kayit.degisir ? 'bu parçada sıra üreticiden üreticiye değişebildiği' : 'farklar çok olduğu ve başka bir kılıfın sırası olabileceği'} için hata sayılmadı. Elinizdeki parçanın belgesine bakın.`);
+      continue;
+    }
+    r.karsilastirilan.add(so);
+    if (!s.degisen.length) continue;
+    const anahtar = `${so.sembol.libId}\u0000${so.deger}\u0000${so.kilif}`, e = farklar.get(anahtar);
+    if (e) e.l.push(so); else farklar.set(anahtar, { l: [so], s, kayit, k });
+  }
+  for (const { l, s, kayit, k } of farklar.values()) {
+    const so = l[0], fark = s.degisen.slice().sort((x, y) => x.b.numara.localeCompare(y.b.numara, 'en', { numeric: true }));
+    const p = c.tumBacaklar(so).find((q) => q.numara === fark[0].b.numara);
+    c.ekle({
+      kod: 'T92', duzey: s.benzer ? DUZEY.ONERI : DUZEY.UYARI, guven: GUVEN.MUHTEMEL,
+      baslik: s.benzer ? 'Aynı türden bacakların yeri üretici belgesinden farklı' : 'Bacak sırası okunan üretici belgesiyle uyuşmuyor',
+      neden: `${l.slice(0, 12).map((x) => x.ref).join(', ')} (${so.deger}): ${fark.slice(0, 8).map((f) => `${f.b.numara}. bacak simgede "${hatGorunenAd(f.b.ad)}", belgede "${hatGorunenAd(f.kitAdi)}"`).join('; ')}${fark.length > 8 ? ` ve ${fark.length - 8} bacak daha` : ''}. Belge: ${kayit.ad}, ${k.ad}. `
+        + (s.benzer ? 'Bu bacaklar aynı işi görüyorsa yer değiştirmeleri devreyi bozmaz.' : 'Simge yanlışsa kartta bu bacaklar birbirinin yerine bağlanır.'),
+      duzeltme: 'Elinizdeki parçanın üretici belgesini açıp kılıf çizimine bakın; belge farklıysa simgeyi düzeltin. Aynı adla başka bir üreticinin parçasını kullanıyorsanız onun belgesi geçerlidir.',
+      nerede: p ? c.konumu(p) : c.sembolKonumu(so), konum: `${sayfaAdi(so.ornek)} · ${so.ref}`, parca: so.ref,
+      isaretler: l.slice(0, 40).map((x) => c.sembolKonumu(x)), kaynak: `${kayit.kaynak}${kayit.url ? ` (${kayit.url})` : ''}`,
+    });
+  }
+  return r;
+}
+
+// ================================================================ T96: üreticinin istediği ve önerdiği çevre parçaları
+const GECIRGEN = new Set(['boncuk', 'sigorta', 'kopru']);
+const baskalari = (c, hat, so) => (hat ? hat.bacaklar.filter((p) => c.gercek(p) && p.so.ref !== so.ref) : []);
+const bostaMi = (c, p) => !p.hat || !p.hat.bacaklar.some((q) => q !== p && c.gercek(q));
+
+/** Hat ve ona boncuk, sigorta, lehim köprüsü ya da 0 Ω dirençle bağlı komşu hatlar. */
+function yakinHatlar(c, hat) {
+  const l = [hat];
+  for (const p of hat.bacaklar) {
+    if (!c.gercek(p) || !(GECIRGEN.has(c.tur(p.so)) || (c.tur(p.so) === 'direnc' && direncOku(p.so.deger) === 0))) continue;
+    const o = c.karsiBacak(p)?.hat;
+    if (o && !l.includes(o)) l.push(o);
+  }
+  return l;
+}
+/** Hattaki iki uçlu elemanlar ve öbür hatları. */
+const elemanlar = (c, hat, tur) => hat.bacaklar.filter((p) => c.gercek(p) && c.tur(p.so) === tur).map((p) => ({ so: p.so, o: c.karsiBacak(p)?.hat ?? null }));
+
+/** Kural bu bacakta karşılanıyor mu? Karşılanıyorsa ya da karar verilemiyorsa null; yoksa eksiği anlatan söz. */
+const SINA = {
+  kondansator(c, k, p, bl) {
+    if (bostaMi(c, p)) return p.tur === 'power_in' || !k.zorunlu ? null : `${bacakAdi(p)} boşta`;
+    if (c.toprakMi(p.hat)) return null;
+    const hatlar = yakinHatlar(c, p.hat), karsilar = k.karsi ? bl.filter((q) => q.hat && adlari(q.ad).some((a) => k.karsi.test(a))) : null;
+    if (karsilar && (!karsilar.length || karsilar.some((q) => q.hat === p.hat))) return null;
+    // Araya küçük bir seri direnç girmiş olabilir.
+    if (k.karsi) for (const e of elemanlar(c, p.hat, 'direnc')) if (e.o && !c.rayMi(e.o)) hatlar.push(e.o);
+    const hedef = karsilar ? new Set(karsilar.flatMap((q) => yakinHatlar(c, q.hat))) : null;
+    const l = hatlar.flatMap((h) => elemanlar(c, h, 'kondansator')).filter((e) => e.o && (hedef ? hedef.has(e.o) : !hatlar.includes(e.o)));
+    if (!l.length) {
+      // Beslemede hiç kondansatör yoksa T09 zaten söyler. Hattaki birleşik parça (kondansatör dizisi, modül) bilinmez.
+      if (c.rayMi(p.hat) && p.tur === 'power_in') return null;
+      return `${bacakAdi(p)} ${c.gv(p.hat) === null ? `("${hatGorunenAd(p.hat.ad)}")` : `(${c.hatYaz(p.hat)})`} hattında kondansatör bulunamadı`;
+    }
+    const v = l.map((e) => kondansatorOku(e.so.deger));
+    if (v.some((x) => x === null || x === undefined)) return null;
+    const toplam = v.reduce((a, b) => a + b, 0);
+    if (k.enAz && toplam < k.enAz * DEGER_PAYI) return `${bacakAdi(p)} hattındaki kondansatörlerin toplamı ${faradYaz(toplam)}`;
+    if (k.enCok && !c.rayMi(p.hat) && l.length === 1 && toplam > k.enCok * 1.2) return `${bacakAdi(p)} hattında ${l[0].so.ref} = ${l[0].so.deger}`;
+    return null;
+  },
+  cekme(c, k, p) {
+    if (bostaMi(c, p)) return k.zorunlu ? `${bacakAdi(p)} boşta` : null;
+    if (k.yon === 'yukari' ? c.rayMi(p.hat) && !c.toprakMi(p.hat) : c.toprakMi(p.hat)) return k.enAz && k.yon === 'asagi' ? `${bacakAdi(p)} dirençsiz, doğrudan toprakta` : null;
+    const uygun = (h) => (k.yon === 'yukari' ? c.rayMi(h) && !c.toprakMi(h) : c.toprakMi(h));
+    const l = elemanlar(c, p.hat, 'direnc').filter((e) => e.o), d = l.filter((e) => uygun(e.o));
+    if (!d.length) {
+      // Seviyeyi başka bir parça belirliyor ya da direnç bir adım ötede olabilir: karar verilmez.
+      const digerleri = p.hat.bacaklar.filter((q) => c.gercek(q) && q.so.ref !== p.so.ref);
+      if (l.length || digerleri.some((q) => !['kondansator', 'testnoktasi', 'anahtar'].includes(c.tur(q.so)))) return null;
+      return `${bacakAdi(p)} hattında ${k.yon === 'yukari' ? 'artı beslemeye' : 'toprağa'} giden direnç bulunamadı`;
+    }
+    if (d.length !== 1 || (!k.enAz && !k.enCok)) return null;
+    const r = direncOku(d[0].so.deger);
+    if (!r) return null;
+    return (k.enAz && r < k.enAz * 0.95) || (k.enCok && r > k.enCok * 1.05) ? `${bacakAdi(p)} hattındaki ${d[0].so.ref} = ${d[0].so.deger}` : null;
+  },
+  seri(c, k, p) {
+    if (bostaMi(c, p) || elemanlar(c, p.hat, 'direnc').length) return null;
+    const l = baskalari(c, p.hat, p.so).filter((q) => c.tur(q.so) !== 'testnoktasi');
+    return l.some((q) => ['baglanti', 'kristal'].includes(c.tur(q.so))) ? `${bacakAdi(p)} hattında seri direnç bulunamadı` : null;
+  },
+  bagli(c, k, p, bl) {
+    if (bostaMi(c, p)) return p.baglantiYok || !['input', 'power_in'].includes(p.tur) ? `${bacakAdi(p)} boşta` : null;   // işaretsiz boş girişi E01 söyler
+    const v = c.gv(p.hat);
+    if (k.nereye === 'toprak') return v !== null && v > 0.5 ? `${bacakAdi(p)} ${c.hatYaz(p.hat)} hattında` : null;
+    if (k.nereye === 'besleme') return c.toprakMi(p.hat) ? `${bacakAdi(p)} toprakta` : null;
+    if (k.nereye instanceof RegExp) { const o = bl.filter((q) => q.hat && adlari(q.ad).some((a) => k.nereye.test(a))); return o.length && !o.some((q) => yakinHatlar(c, p.hat).includes(q.hat)) ? `${bacakAdi(p)} ayrı bir hatta ("${hatGorunenAd(p.hat.ad)}")` : null; }
+    return null;
+  },
+  bos(c, k, p) { return bostaMi(c, p) || c.toprakMi(p.hat) || baskalari(c, p.hat, p.so).every((q) => c.tur(q.so) === 'testnoktasi') ? null : `${bacakAdi(p)} "${hatGorunenAd(p.hat.ad)}" hattına bağlı`; },
+};
+const sayi = (x) => x.toLocaleString('tr', { maximumSignificantDigits: 3 });
+const faradYaz = (f) => (f >= 0.95e-6 ? `${sayi(f * 1e6)} µF` : f >= 0.95e-9 ? `${sayi(f * 1e9)} nF` : `${sayi(f * 1e12)} pF`);
+
+function belgeOnerileri(c, sinirKaydi) {
+  const gruplar = new Map();
+  let sayac = 0, kural = 0;
+  for (const so of c.bilesenler) {
+    if (['direnc', 'kondansator', 'baglanti', 'testnoktasi', 'bobin'].includes(c.tur(so))) continue;
+    const l = adlar(so), k = ONERILER.find((x) => l.some((m) => x.desen.test(m)));
+    if (!k || k.haric?.test(`${l.join(' ')} ${simgeAdi(so)} ${so.kilif ?? ''}`)) continue;
+    sayac++;
+    const bl = c.tumBacaklar(so), eksikler = [];
+    for (const r of k.kurallar) {
+      const bacaklar = bl.filter((p) => adlari(p.ad).some((a) => r.bacak.test(a)));
+      if (!bacaklar.length) continue;
+      if (r.tur === 'gerilim') { if (!sinirKaydi(so)) gerilimSina(c, so, k, r, bacaklar); continue; }
+      kural++;
+      const gorulen = new Set(), sozler = [];
+      for (const p of bacaklar) {
+        if (p.hat && gorulen.has(p.hat)) continue;
+        gorulen.add(p.hat);
+        const s = c.yazildi(p) ? null : SINA[r.tur](c, r, p, bl);
+        if (s) sozler.push({ s, p });
+      }
+      if (sozler.length) eksikler.push({ r, sozler });
+    }
+    if (!eksikler.length) continue;
+    const anahtar = `${k.ad}\u0000${eksikler.map((e) => k.kurallar.indexOf(e.r)).join()}`, g = gruplar.get(anahtar);
+    if (g) g.l.push(so); else gruplar.set(anahtar, { k, l: [so], eksikler });
+  }
+  for (const { k, l, eksikler } of gruplar.values()) {
+    const so = l[0], zorunlu = eksikler.some((e) => e.r.zorunlu), p = eksikler[0].sozler[0].p;
+    eksikler.sort((x, y) => (y.r.zorunlu ? 1 : 0) - (x.r.zorunlu ? 1 : 0));
+    c.ekle({
+      kod: 'T96', duzey: zorunlu ? DUZEY.UYARI : DUZEY.ONERI, guven: GUVEN.MUHTEMEL,
+      baslik: zorunlu ? 'Üretici belgesinin istediği çevre parçası ya da bağlantı bulunamadı' : 'Üretici belgesinin önerisinden farklı',
+      neden: `${l.slice(0, 12).map((x) => x.ref).join(', ')} (${so.deger}): ${eksikler.slice(0, 6).map((e) => `${e.r.zorunlu ? 'Belge istiyor' : 'Belge öneriyor'}: ${e.r.ne}${e.r.onerilen && !e.r.ne.includes(e.r.onerilen) ? ` (${e.r.onerilen})` : ''}. Şemada ${e.sozler.slice(0, 3).map((x) => x.s).join('; ')}${e.sozler.length > 3 ? ` ve ${e.sozler.length - 3} bacak daha` : ''}.`).join(' ')}`
+        + (zorunlu ? '' : ' Bu bir hata değildir; devreniz başka bir düzen kullanıyor olabilir.'),
+      duzeltme: 'Belgenin ilgili bölümüne bakın. Parça ya da bağlantı başka bir kartta varsa veya bilerek değiştirdiyseniz bir şey yapmanız gerekmez.',
+      nerede: c.konumu(p), konum: `${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`, parca: so.ref, hat: p.hat ?? undefined,
+      isaretler: eksikler.flatMap((e) => e.sozler.map((x) => c.konumu(x.p))).slice(0, 40), kaynak: `${k.kaynak}${k.url ? ` (${k.url})` : ''}`,
+    });
+  }
+  c.kapsam.push(`Üretici belgelerinin istediği ve önerdiği çevre parçaları tablosunda ${ONERILER.length} parça ailesi var; bu projede ${sayac} parça için ${kural} öneri devreyle karşılaştırıldı.`);
+}
+
+// ================================================================ T97: besleme, belgedeki çalışma aralığının dışında (T21 tablosunda olmayan parçalar)
+function gerilimSina(c, so, k, r, bacaklar) {
+  const gorulen = new Set();
+  for (const p of bacaklar) {
+    const v = p.hat ? c.gv(p.hat) : null;
+    if (v === null || v <= 0 || gorulen.has(p.hat)) continue;
+    gorulen.add(p.hat);
+    const ust = r.enCok !== undefined && v > r.enCok * 1.02 + 0.03, alt = r.enAz !== undefined && v < r.enAz * 0.98 - 0.03;
+    if (!ust && !alt) continue;
+    c.ekle({
+      kod: 'T97', duzey: DUZEY.UYARI, guven: GUVEN.MUHTEMEL,
+      baslik: ust ? 'Besleme gerilimi üreticinin çalışma aralığının üstünde' : 'Besleme gerilimi üreticinin çalışma aralığının altında',
+      neden: `${bacakAdi(p)} ${c.hatYaz(p.hat)} hattına bağlı. ${k.ad} belgesi: ${r.ne}.`,
+      duzeltme: 'Bacağın geleceği hattı ve belgedeki aralığı denetleyin; hat adındaki gerilim gerçek değer değilse adı düzeltin.',
+      nerede: c.konumu(p), konum: `${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`, parca: so.ref, hat: p.hat, kaynak: `${k.kaynak}${k.url ? ` (${k.url})` : ''}`,
+    });
+  }
+}
+
+return { belgeBacaklari, belgeOnerileri, BELGE_SAYISI: BELGELER.length };
+})();
 // ===== src/kurallar_kitaplik.mjs
 __m["src/kurallar_kitaplik.mjs"] = (function () {
 // KiCad'in resmî simge kitaplığıyla karşılaştırma kuralları (P01 – P04).
@@ -8919,8 +10093,10 @@ function ayrilmisToprak(c) {
   if (!c.b.hatlar.some((h) => c.toprakMi(h))) return;
   const gorulen = new Set();
   for (const p of c.b.bacaklar) {
-    if (!c.gercek(p) || !p.hat || p.tur !== 'power_in' || c.tur(p.so) !== 'entegre' || !/^(GND|AGND|PGND|DGND|VSS)\d*$/i.test(p.ad)) continue;
-    if (adliHat(p.hat) || c.rayMi(p.hat) || gorulen.has(p.hat)) continue;
+    if (!c.gercek(p) || !p.hat || p.tur !== 'power_in' || !['entegre', 'kristal'].includes(c.tur(p.so)) || !/^(GND|AGND|PGND|DGND|VSS)\d*$/i.test(p.ad)) continue;
+    // Kendi adı olan toprak (XTALGND_2 gibi) ancak üzerinde bu parçadan ve kondansatörlerden başka bir şey yoksa ayrı kalmış sayılır.
+    const adli = adliHat(p.hat);
+    if (gorulen.has(p.hat) || c.toprakMi(p.hat) || (adli ? !/GND|VSS/i.test(p.hat.ad) || uclar(c, p.hat).some((q) => q.so.ref !== p.so.ref && c.tur(q.so) !== 'kondansator') : c.rayMi(p.hat))) continue;
     const l = uclar(c, p.hat);
     if (l.length < 2 || !l.some((q) => q.so.ref !== p.so.ref)) continue;
     gorulen.add(p.hat);
@@ -8928,7 +10104,7 @@ function ayrilmisToprak(c) {
     if (l.some((q) => q.so.ref !== p.so.ref && (['baglanti', 'testnoktasi', 'bilinmiyor'].includes(c.tur(q.so)) || (c.tur(q.so) !== 'kondansator' && c.tumBacaklar(q.so).some((x) => c.toprakMi(x.hat)))))) continue;
     if (c.tumBacaklar(p.so).some((q) => q !== p && c.toprakMi(q.hat))) continue;
     bacakYaz(c, p, {
-      kod: 'T41', duzey: DUZEY.HATA, baslik: 'Toprak bacağı devrenin toprağına bağlı değil',
+      kod: 'T41', duzey: adli ? DUZEY.UYARI : DUZEY.HATA, baslik: 'Toprak bacağı devrenin toprağına bağlı değil',
       neden: `${bacakAdi(p)} yalnız ${l.filter((q) => q !== p).slice(0, 6).map((q) => `${q.so.ref}.${q.numara}`).join(', ')} ile bağlı; bu küçük öbekten devrenin toprağına giden bir yol yok. Parça beslenemez.`,
       duzeltme: 'Öbeğe toprak simgesi koyun ya da teli toprak hattına bağlayın.',
     });
@@ -9006,6 +10182,8 @@ __m["src/kurallar_tasarim.mjs"] = (function () {
 const { tarihYaz } = __m["src/kitaplik.mjs"];
 const { tasarimAyarKurallari } = __m["src/kurallar_tasarim_ayar.mjs"];
 const { tasarimAileKurallari } = __m["src/kurallar_tasarim_aile.mjs"];
+const { tasarimAgKurallari } = __m["src/kurallar_tasarim_ag.mjs"];
+const { belgeBacaklari, belgeOnerileri, BELGE_SAYISI } = __m["src/kurallar_belge.mjs"];
 const { kitaplikKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { simgeKurallari } = __m["src/kurallar_simge.mjs"];
 const { bulgu, DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
@@ -9017,7 +10195,7 @@ const { tasarimEkKurallari, sinirKaydi } = __m["src/kurallar_tasarim_ek.mjs"];
 
 const vY = (v) => `${String(Math.round(v * 100) / 100).replace('.', ',')} V`;
 /** Adından tanınan doğrusal regülatör aileleri. */
-const REG = /(^|[^A-Z0-9])((LM|MC|UA|KA|L)?7[89][LMS]?\d\d|(AMS|LM|LD|NCP|TLV|LDL)?1117|AP2112|AP7333|MCP170[0-3]|XC620[36]|HT73\d\d|HT75\d\d|ME6211|RT9013|RT9080|MIC5219|MIC5504|SPX3819|TLV7\d\d|LP2985|LP5907|LM2940|LM317|LM337|LM2596|LP2950|LDO)/i;
+const REG = /(^|[^A-Z0-9])((LM|MC|UA|KA|L)?7[89][LMS]?\d\d|(AMS|LM|LD|NCP|TLV|LDL)?1117|AP2112|AP7333|MCP170[0-3]|XC620[36]|HT73\d\d|HT75\d\d|ME6211|RT9013|RT9080|MIC5219|MIC5504|SPX3819|TLV7\d\d|LP2985|LP5907|LM2940|LM317|LM337|LM2596|LP2950|TPS7(?!0[13478]|12)\w{2,3}\d\d|HT7[1358]\d\d|XC62\d\d[A-Z]\d\d|ME62\d\d[A-Z]\d\d|RT90\d\d|AP2[12]\d\d[A-Z]|AP73\d\d|MIC5[25]\d\d|LD39\d{3}|LM2937|LM3940|ADP150|LDO)/i;
 /** İki ucu aynı hatta olunca anlamsız kalan parça türleri (köprü ve bağlantı parçaları bunun dışındadır). */
 const AYNI_HAT_ANLAMSIZ = new Set(['direnc', 'kondansator', 'bobin', 'boncuk', 'diyot', 'led', 'zener', 'tvs', 'sigorta', 'kristal', 'pil']);
 const RAY_ADI = /^(VCC|VDD|VBUS|VBAT|VIN|VSYS|VEE|AVDD|DVDD|AVCC|VPP|VAA|VDDA|VDDIO|VCCIO|VMOT|VM|V\+|V-)\d*([_\-.].*)?$/i;
@@ -9098,6 +10276,7 @@ function tasarimKurallari(b, kitaplik = null) {
     // Yalnız bacakları açıkça anot / katot diye adlandırılmış simgeler değerlendirilir (iki yönlü koruma diyotları A1/A2 taşır).
     return A && K && A !== K ? { A, K, addan: true } : null;
   };
+  const cekmesizGiris = new Set();      // T85'in bildirdiği hatlar: T15 aynı eksiği yeniden yazmaz
   const gorulenBilesen = new Set();
   const bilesenler = []; // her referans için ilk sembol örneği
   for (const so of b.sembolOrnekleri) {
@@ -9223,7 +10402,16 @@ function tasarimKurallari(b, kitaplik = null) {
   const sinirAsan = tasarimEkKurallari({
     b, ekle, tur, gerilim, rayMi, toprakMi, gercek, karsiBacak, ikiBacak, anotKatot, bilesenler, tumBacaklar, konumu, sembolKonumu, vY, kapsam,
     regulatorGerilimi: (so) => { const k = `${so.deger} ${so.sembol.libId.split(':').pop()}`; return REG.test(k) && !/ADJ|LM317|LM337/i.test(k) ? degerdenGerilim(so.deger) : null; },
-    genisBaglam: (cc) => { tasarimAyarKurallari(cc); tasarimAileKurallari(cc); },
+    cekmesizGiris,
+    genisBaglam: (cc) => {
+      tasarimAyarKurallari(cc);
+      // Çip ailesi kurallarının bildirdiği bacak, sonraki iki bölümde ikinci kez yazılmaz.
+      const yazilan = new Set();
+      tasarimAileKurallari({ ...cc, ekle: (x) => { yazilan.add(x.konum); cc.ekle(x); } });
+      const cc2 = { ...cc, yazildi: (p) => yazilan.has(`${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`) };
+      tasarimAgKurallari(cc2);
+      belgeOnerileri(cc2, sinirKaydi);
+    },
   });
 
   tasarimDevreKurallari({ b, ekle, tur, gerilim, rayMi, toprakMi, gercek, karsiBacak, anotKatot, bilesenler, tumBacaklar, konumu, vY });
@@ -9482,7 +10670,7 @@ function tasarimKurallari(b, kitaplik = null) {
     if (hatlar.length !== 2) continue;
     const ray = hatlar.find((h) => rayMi(h));
     const isaret = hatlar.find((h) => h !== ray);
-    if (!ray || !isaret || rayMi(isaret)) continue;
+    if (!ray || !isaret || rayMi(isaret) || cekmesizGiris.has(isaret)) continue;
     const gercekler = isaret.bacaklar.filter((p) => gercek(p) && p.so.ref !== so.ref);
     const girisler = gercekler.filter((p) => tur(p.so) === 'entegre' && (p.tur === 'input' || p.tur === 'bidirectional'));
     if (!girisler.length) continue;
@@ -9569,8 +10757,15 @@ function tasarimKurallari(b, kitaplik = null) {
     adiylaDenetlenir: (p) => TOPRAK_BACAK.test(p.ad) || (BESLEME_BACAK.test(p.ad) && (p.tur === 'power_in' || p.tur === 'power_out')),
   }, kitaplik, taninmayan) : null;
   const belgesiz = taninmayan.length;
+  // Kitaplığın da karşılaştıramadıkları, belgelerden okunmuş bacak tablosunda aranır.
+  const belge = belgeBacaklari({ ekle, tumBacaklar, konumu, sembolKonumu }, kit ? taninmayan.filter((so) => !kit.sonuclanan.has(so)) : taninmayan);
   if (kit) { taninmayan = kit.kalan; denetlenemeyen.push(...kit.notlar); }
   simgeKurallari({ bilesenler, tur, tumBacaklar, ekle, konumu }, kit?.sonuclanan ?? new Set());
+  denetlenemeyen.push(...belge.notlar);
+  if (belge.karsilastirilan.size) {
+    taninmayan = taninmayan.filter((so) => !belge.karsilastirilan.has(so));
+    kapsam.push(`Kitaplığın karşılaştıramadığı parçalardan ${belge.karsilastirilan.size} tanesinin bacak adları, üretici belgelerinden okunmuş ${BELGE_SAYISI} kayıtlık tabloyla karşılaştırıldı.`);
+  }
   if (taninmayan.length) {
     const liste = taninmayan.slice(0, 40).map((so) => `${so.ref} (${so.deger || so.sembol.libId.split(':').pop()})`).join(', ');
     denetlenemeyen.push(`${kit ? 'Bacak sırası karşılaştırılamayan parçalar (parça kütüphanesinde de KiCad kitaplığında da yok)' : 'Bacak görevleri üretici belgesiyle karşılaştırılamayan parçalar (parça kütüphanesinde yok)'}: ${liste}${taninmayan.length > 40 ? ` … ve ${taninmayan.length - 40} parça daha` : ''}.`);
@@ -9599,7 +10794,7 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.5.0';
+const SURUM = '2.6.0';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
