@@ -8696,10 +8696,14 @@ function yukseltecGirisCikis(c) {
 
 // ================================================================ T90: parçayı sürekli kapalı tutan denetim ucu
 const DUSUKTE_ETKIN = (ad) => /~\{[^}]+\}|^\/|#$|_[NB]$/.test(ad) || /^N(RST|RESET|SHDN|SLEEP|EN|OE|CE)$/i.test(ad);
-const CALISTIRMA = /^(EN|ENABLE|CHIP_?(EN|PU)|CH_PD|EN\/UVLO|ENA|EN\d)$/, DURDURMA = /^N?_?(RST|RESET|NRST|SHDN|SD|SHUTDOWN|SLEEP|SLP|STBY|STANDBY)(_?[NB]|#)?$/, SUSTURMA = /^N?_?(OE|EN|G|ENABLE)(_?[NB]|#)?$/;
+const CALISTIRMA = /^(EN|ENABLE|CHIP_?(EN|PU)|CH_PD|EN\/UVLO|ENA)$/, DURDURMA = /^N?_?(RST|RESET|NRST|SHDN|SD|SHUTDOWN|SLEEP|SLP|STBY|STANDBY)(_?[NB]|#)?$/, SUSTURMA = /^N?_?(OE|EN|G|ENABLE)(_?[NB]|#)?$/;
+/** Pil doldurucularda EN uçları açma ucu değil, akım seçme ucudur ya da düşük seviyede etkindir. */
+const DOLDURUCU = /BQ2\d{4}/i;
+/** Güç hazır / etkinleştirme işaretinin adında gerilim geçebilir (P1V8AUX_PG); bu bir besleme hattı değildir. */
+const GUC_ISARETI = /(^|_)(PG|PGOOD|PWR_?GD|PWR_?GOOD|POK|EN)\d*$/;
 function kapaliBaglanan(c) {
   for (const so of c.bilesenler) {
-    if (c.tur(so) !== 'entegre') continue;
+    if (c.tur(so) !== 'entegre' || DOLDURUCU.test(kimlik(so))) continue;
     const bl = c.tumBacaklar(so);
     if (bl.length < EN_AZ_BACAK) continue;
     // Parça gerçekten kullanılıyor olmalı: beslemesi bağlı
@@ -8710,7 +8714,7 @@ function kapaliBaglanan(c) {
       if (parcalar.length > 1 && !/^EN\/UVLO$/i.test(p.ad) && !p.ad.startsWith('/')) continue;      // iki görevli bacak
       // Denetim ucu parçanın kendi besleme girişiyle aynı hattaysa hat adı yanıltıcıdır (eksi beslemeli regülatörde VSS gibi).
       if (bl.some((q) => q !== p && q.hat === p.hat && /^(VIN|VI|IN|INPUT|PVIN|VCC|VDD|V\+)\d*$/.test(sadeAd(q.ad)))) { if (c.toprakMi(p.hat)) continue; }
-      const toprakta = c.toprakMi(p.hat), beslemede = !toprakta && c.ray(p.hat) && (c.gv(p.hat) === null || c.gv(p.hat) > 0);
+      const toprakta = c.toprakMi(p.hat), beslemede = !toprakta && c.ray(p.hat) && !GUC_ISARETI.test(sonAd(p.hat)) && (c.gv(p.hat) === null || c.gv(p.hat) > 0);
       let x = null;
       if (toprakta && !dusuk && CALISTIRMA.test(a)) x = ['çalıştırma', 'toprağa bağlı; bu uç düşük seviyedeyken parça kapalıdır', 'Bacağı artı beslemeye (gerekirse dirençle) ya da denetleyiciye bağlayın.'];
       else if (toprakta && dusuk && DURDURMA.test(a)) x = ['durdurma / sıfırlama', 'toprağa bağlı; düşük seviyede etkin olduğu için parça sürekli durdurulmuş kalır', 'Bacağı artı beslemeye çekin ya da denetleyiciye bağlayın.'];
@@ -9032,7 +9036,7 @@ return { cip, adParcalari, gorev, karsilastir, parcayiBul, dikeyUcBacakli };
 
 // ===== src/belge_bacaklari.mjs
 __m["src/belge_bacaklari.mjs"] = (function () {
-// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak belge/bacaklar_cin.json ve belge/bacaklar_modul.json (92 kayıt).
+// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak veri/belge/bacaklar_cin.json ve veri/belge/bacaklar_modul.json (92 kayıt).
 // Üretici belgelerinden okunmuş bacak adları: KiCad kitaplığında bulunmayan yaygın parçalar ve hazır modüller.
 // Her kaydın belgesi, sürümü ve adresi yanındadır. degisir: üreticiden üreticiye sıra değişebilir, fark yalnız not edilir.
 /** @type {{ad:string, desen:RegExp, modul?:boolean, tekKilif?:boolean, degisir?:boolean, kiliflar:{ad:string, desen:RegExp, bacaklar:Record<string,string>}[], kaynak:string, url:string}[]} */
@@ -9133,9 +9137,10 @@ const BELGELER = [
 
 return { BELGELER };
 })();
+
 // ===== src/belge_onerileri.mjs
 __m["src/belge_onerileri.mjs"] = (function () {
-// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak belge/oneriler_1.json (53 parça ailesi, 245 öneri).
+// BU DOSYA ÜRETİLMİŞTİR: arac/veri_uret.py, kaynak veri/belge/oneriler_1.json (53 parça ailesi, 244 öneri).
 // Üretici belgelerinin istediği ya da önerdiği çevre parçaları, bağlantılar ve gerilimler. Değerler ohm, farad ve volttur.
 // zorunlu: belge "gerekir / konmalıdır" diyor; değilse belge yalnız öneriyor. karsi null: kondansatörün öbür ucu toprakta.
 const ONERILER = [
@@ -9178,7 +9183,6 @@ const ONERILER = [
     { tur: "kondansator", bacak: new RegExp("^(VREG_VOUT|VREG_OUT)$", "i"), karsi: null, onerilen: "1 µF", zorunlu: true, ne: "İç besleme devresinin çıkışına yakın 1 µF" },
     { tur: "kondansator", bacak: new RegExp("^DVDD$", "i"), karsi: null, onerilen: "100 nF", ne: "Her çekirdek besleme ucuna 100 nF" },
     { tur: "kondansator", bacak: new RegExp("^(IOVDD|USB_VDD|ADC_AVDD)$", "i"), karsi: null, onerilen: "100 nF", ne: "Her besleme ucuna 100 nF" },
-    { tur: "seri", bacak: new RegExp("^(USB_DP|USB_DM|USB_D[+-])$", "i"), onerilen: "27 Ω", zorunlu: true, ne: "USB veri hatlarına yongaya yakın 27 Ω seri direnç gerekir" },
     { tur: "kondansator", bacak: new RegExp("^XIN$", "i"), karsi: null, onerilen: "15 pF", ne: "12 MHz kuvars için yük kondansatörü (önerilen kuvarsla 15 pF)" },
     { tur: "seri", bacak: new RegExp("^XOUT$", "i"), onerilen: "1 kΩ", ne: "Kuvarsın aşırı sürülmemesi için XOUT hattına 1 kΩ" },
   ] },
@@ -9494,6 +9498,7 @@ const ONERILER = [
 
 return { ONERILER };
 })();
+
 // ===== src/kurallar_belge.mjs
 __m["src/kurallar_belge.mjs"] = (function () {
 // Üretici belgesinden okunmuş bilgiyle karşılaştırma: bacak adları (T92), istenen ve önerilen çevre parçaları (T96), besleme aralığı (T97).
@@ -9723,8 +9728,11 @@ function gerilimSina(c, so, k, r, bacaklar) {
   }
 }
 
-return { belgeBacaklari, belgeOnerileri, BELGE_SAYISI: BELGELER.length };
+const BELGE_SAYISI = BELGELER.length;
+
+return { belgeBacaklari, belgeOnerileri, BELGE_SAYISI };
 })();
+
 // ===== src/kurallar_kitaplik.mjs
 __m["src/kurallar_kitaplik.mjs"] = (function () {
 // KiCad'in resmî simge kitaplığıyla karşılaştırma kuralları (P01 – P04).
@@ -10794,7 +10802,7 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.6.0';
+const SURUM = '2.6.1';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
