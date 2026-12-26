@@ -62,7 +62,7 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
     <input type="file" id="klasor-girdi" webkitdirectory multiple hidden>
     <input type="file" id="dosya-girdi" multiple hidden>
     <p class="ac-not" id="telefon-notu" hidden><b>Telefonda:</b> "Proje dosyası seç" ile sıkıştırılmış projenizi (.zip) açın. "Klasör seç" tek dosya seçtirmez; izin verdiğiniz klasörün tamamına bakılır ve projeler listelenir.</p>
-    <p class="ac-not">KiCad, Altium, Eagle / Fusion ve EasyEDA projelerini, ayrıca IPC-2581 kart dosyasını ve bağlantı listelerini okur; sıkıştırılmış klasör de olur. Projede kutunun 3B dosyası (.step, .stl) varsa kartı kutuyla da karşılaştırır. Dosyalar bu cihazdan dışarı gönderilmez.</p>
+    <p class="ac-not">KiCad, Altium, Eagle / Fusion ve EasyEDA projelerini, ayrıca IPC-2581 kart dosyasını ve bağlantı listelerini okur; sıkıştırılmış klasör de olur. Projede kutunun 3B dosyası (.step, .stl) varsa kartı kutuyla, kesim çizimi (.dxf) varsa vida delikleriyle, parça ve dizgi listesi (.csv) varsa onlarla da karşılaştırır. Pakette birden çok kart varsa hepsini denetler. Dosyalar bu cihazdan dışarı gönderilmez.</p>
   </div>
 </header>
 <div id="ileti" role="status" hidden></div>
@@ -103,10 +103,10 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
 </style>
 <section class="antet" aria-label="Proje özeti">
   <div class="proje"><span class="alan-adi">Proje</span><span class="alan-deger"><span id="antet-proje">Örnek proje denetleniyor…</span><span id="antet-ornek" hidden>örnek</span><span id="antet-kaynak" hidden></span></span>
-    <span id="proje-sec-sarici" hidden><label class="alan-adi" for="proje-sec">Birden çok proje var</label><select id="proje-sec"></select></span></div>
+    <span id="proje-sec-sarici" hidden><label class="alan-adi" for="proje-sec">Açık olan kart</label><select id="proje-sec"></select></span></div>
   <div><span class="alan-adi">Şema</span><span class="alan-deger" id="antet-sema">–</span></div>
   <div><span class="alan-adi">Kart</span><span class="alan-deger" id="antet-kart">–</span></div>
-  <div><span class="alan-adi">3B kutu</span><span class="alan-deger" id="antet-kutu">–</span></div>
+  <div><span class="alan-adi">Kutu ve çizim</span><span class="alan-deger" id="antet-kutu">–</span></div>
   <div><span class="alan-adi">Sayfa</span><span class="alan-deger" id="antet-sayfa">–</span></div>
   <div><span class="alan-adi">Parça</span><span class="alan-deger" id="antet-parca">–</span></div>
   <div><span class="alan-adi">Hat</span><span class="alan-deger" id="antet-hat">–</span></div>
@@ -117,8 +117,18 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
     <div id="antet-eksik"></div>
   </div>
 </section>
+<section id="paket" aria-labelledby="paket-baslik" hidden>
+  <h2 id="paket-baslik">Paketteki kartlar</h2>
+  <p id="paket-karar"></p>
+  <table><thead><tr><th scope="col">Kart</th><th scope="col">Hata</th><th scope="col">Uyarı</th><th scope="col">Öneri</th></tr></thead><tbody id="paket-satirlar"></tbody></table>
+</section>
 
 <style>
+#paket{margin-top:16px;max-width:72ch} #paket[hidden]{display:none} #paket h2{font-size:18px;font-weight:750;font-stretch:88%}
+#paket table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:tabular-nums}
+#paket th,#paket td{text-align:left;font-weight:400;padding:4px 10px 4px 0;border-bottom:1px solid var(--cizgi);overflow-wrap:anywhere;vertical-align:middle}
+#paket thead th{color:var(--soluk);font-weight:700;font-size:13px;overflow-wrap:normal} #paket .baglanti{min-height:36px}
+#paket [aria-current="true"] th{font-weight:700} #paket .hatali{color:var(--hata);font-weight:700} #paket .uyarili{font-weight:700}
 .tezgah{display:grid;grid-template-columns:minmax(300px,400px) minmax(0,1fr);gap:20px;margin-top:20px;align-items:start}
 .panel-bas{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;justify-content:space-between;border-bottom:1.5px solid var(--murekkep);padding-bottom:6px;margin-bottom:10px}
 .panel-bas h2{font-size:18px;font-weight:750;font-stretch:88%}
@@ -156,6 +166,7 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
           <option value="kart">Kart</option>
           <option value="uyum">Şema ile kart uyumu</option>
           <option value="mekanik">Kart ve kutu</option>
+          <option value="liste">Parça listesi</option>
         </select>
         <input type="search" id="ara" placeholder="Ara: R12, GND, kısa devre" aria-label="Bulgularda ara">
       </div>
@@ -1050,6 +1061,17 @@ function yolSadelestir(yol) {
 }
 
 /**
+ * Çok kartlı pakette bir projenin kartı: aynı adlı olan; yoksa aynı klasördeki, yoksa paketteki tek sahipsiz kart.
+ * Şeması olan başka bir projenin kartı alınmaz. @param {string[]} yollar bütün dosya yolları
+ */
+function kartiniBul(yollar, taban) {
+  const kucuk = new Set(yollar), kartlar = yollar.filter((y) => /\.kicad_pcb$/i.test(y));
+  if (kucuk.has(`${taban}.kicad_pcb`)) return `${taban}.kicad_pcb`;
+  const bos = kartlar.filter((k) => !kucuk.has(k.replace(/\.kicad_pcb$/i, '.kicad_sch'))), ayni = bos.filter((k) => dizin(k) === dizin(taban));
+  return ayni.length === 1 ? ayni[0] : !ayni.length && bos.length === 1 && kartlar.length === 1 ? bos[0] : null;
+}
+
+/**
  * @param {Map<string,string>} dosyalar yol -> metin (yalnızca metin dosyaları)
  * @param {{kok?: string}} [secenek] kök şema dosyası elle seçilecekse yolu
  */
@@ -1086,11 +1108,14 @@ function projeKur(dosyalar, secenek = {}) {
   // Proje dosyası: kök şemanın adını ve bazı ayarları verir.
   let proYolu = null;
   if (secenek.kok) {
-    const taban = secenek.kok.replace(/\.kicad_sch$/i, '');
+    // Seçilen kart: şeması olmayabilir
+    const taban = yolSadelestir(secenek.kok).replace(/\.kicad_sch$/i, '');
     proYolu = proje.adaylar.pro.find((p) => p.replace(/\.kicad_pro$/i, '') === taban) ?? null;
   } else if (proje.adaylar.pro.length) {
     // Birden çok proje varsa en üst klasördeki (en kısa yol) seçilir.
-    proYolu = [...proje.adaylar.pro].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
+    // Şeması ve kartı olmayan proje dosyası (şablon) ancak başka seçenek yoksa alınır.
+    const dolu = proje.adaylar.pro.filter((p) => ['sch', 'pcb'].some((u) => proje.dosyalar.has(p.replace(/\.kicad_pro$/i, `.kicad_${u}`))));
+    proYolu = [...(dolu.length ? dolu : proje.adaylar.pro)].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
     if (proje.adaylar.pro.length > 1) {
       proje.uyarilar.push({ kod: 'COK_PROJE', ileti: `Klasörde ${proje.adaylar.pro.length} proje dosyası var; "${proYolu}" denetlendi.` });
     }
@@ -1106,7 +1131,8 @@ function projeKur(dosyalar, secenek = {}) {
   // Kök şema(lar)
   const kokYollari = [];
   if (secenek.kok) {
-    kokYollari.push(yolSadelestir(secenek.kok));
+    const kok = yolSadelestir(secenek.kok);
+    if (proje.dosyalar.has(kok) || !proje.dosyalar.has(kok.replace(/\.kicad_sch$/i, '.kicad_pcb'))) kokYollari.push(kok);
   } else if (proYolu) {
     const taban = proYolu.replace(/\.kicad_pro$/i, '');
     const ust = proje.pro?.schematic?.top_level_sheets;
@@ -1118,7 +1144,7 @@ function projeKur(dosyalar, secenek = {}) {
     }
     if (!kokYollari.length && proje.dosyalar.has(taban + '.kicad_sch')) kokYollari.push(taban + '.kicad_sch');
   }
-  if (!kokYollari.length && proje.adaylar.sema.length) {
+  if (!secenek.kok && !kokYollari.length && proje.adaylar.sema.length) {
     // Proje dosyası yok: başka hiçbir sayfanın alt sayfası olmayan şema köktür.
     const basvurulan = new Set();
     for (const yol of proje.adaylar.sema) {
@@ -1137,14 +1163,15 @@ function projeKur(dosyalar, secenek = {}) {
     }
   }
 
-  proje.ad = proYolu ? sonAd(proYolu).replace(/\.kicad_pro$/i, '') : (kokYollari[0] ? sonAd(kokYollari[0]).replace(/\.kicad_sch$/i, '') : '');
+  proje.ad = proYolu ? sonAd(proYolu).replace(/\.kicad_pro$/i, '') : (kokYollari[0] ?? secenek.kok ? sonAd(kokYollari[0] ?? secenek.kok).replace(/\.kicad_sch$/i, '') : '');
 
   // Kart dosyası: projeyle aynı adlı olan; yoksa tek kart dosyası.
   if (proje.adaylar.kart.length) {
-    const taban = (proYolu ?? kokYollari[0] ?? '').replace(/\.kicad_(pro|sch)$/i, '');
+    const taban = (proYolu ?? kokYollari[0] ?? (secenek.kok ? yolSadelestir(secenek.kok) : '')).replace(/\.kicad_(pro|sch)$/i, '');
     proje.kartYolu = proje.adaylar.kart.find((k) => k.replace(/\.kicad_pcb$/i, '') === taban)
       ?? (proje.adaylar.kart.length === 1 ? proje.adaylar.kart[0] : null);
-    if (!proje.kartYolu) {
+    if (!proje.kartYolu && secenek.kok && proje.adaylar.kart.length > 1) proje.kartYolu = kartiniBul([...proje.dosyalar.keys()], taban);
+    else if (!proje.kartYolu) {
       proje.kartYolu = proje.adaylar.kart[0];
       proje.uyarilar.push({ kod: 'KART_SECIMI', ileti: `Projeyle aynı adlı kart dosyası yok; "${proje.kartYolu}" kullanıldı.` });
     }
@@ -1201,7 +1228,7 @@ function projeKur(dosyalar, secenek = {}) {
   return proje;
 }
 
-return { yolSadelestir, projeKur };
+return { yolSadelestir, kartiniBul, projeKur };
 })();
 
 // ===== src/baglanti.mjs
@@ -8062,7 +8089,7 @@ function acikSavak(c) {
     if (!cikis.length || new Set(u.map((p) => p.so.ref)).size < 2) continue;
     // Çekme görevini yapabilecek her şey yeterlidir: direnç, etkin çıkış, bağlayıcı (karşı kartta olabilir), LED, röle, transistör
     if (u.some((p) => p.tur !== 'open_collector' && !(c.tur(p.so) === 'entegre' && ['input', 'bidirectional', 'tri_state'].includes(p.tur)) && !['kondansator', 'testnoktasi'].includes(c.tur(p.so)))) continue;
-    const giris = u.filter((p) => c.tur(p.so) === 'entegre' && p.tur !== 'open_collector');
+    const giris = u.filter((p) => c.tur(p.so) === 'entegre' && p.tur !== 'open_collector' && !cikis.some((q) => q.so.ref === p.so.ref));   // yalnız kendi bacağına giden çıkış parçanın iç bağlantısıdır
     if (!giris.length) continue;
     l.push({ p: cikis[0], hat, giris });
   }
@@ -8715,6 +8742,9 @@ const CALISTIRMA = /^(EN|ENABLE|CHIP_?(EN|PU)|CH_PD|EN\/UVLO|ENA)$/, DURDURMA = 
 const DOLDURUCU = /BQ2\d{4}/i;
 /** Güç hazır / etkinleştirme işaretinin adında gerilim geçebilir (P1V8AUX_PG); bu bir besleme hattı değildir. */
 const GUC_ISARETI = /(^|_)(PG|PGOOD|PWR_?GD|PWR_?GOOD|POK|EN)\d*$/;
+/** Radyo frekansı anahtarlarında EN ucunun yönü parçaya göre değişir; belgesi görülenlerde yüksek seviye bütün yolları keser. */
+const RF_ANAHTAR = (bl) => bl.some((p) => /^RF_?(C|COM)$/i.test(p.ad)) && bl.some((p) => /^RF_?1$/i.test(p.ad));
+const YUKSEKTE_KAPALI = /HMC(349|849|8038)|ADRF50[45]\d/i;
 function kapaliBaglanan(c) {
   for (const so of c.bilesenler) {
     if (c.tur(so) !== 'entegre' || DOLDURUCU.test(kimlik(so))) continue;
@@ -8722,6 +8752,7 @@ function kapaliBaglanan(c) {
     if (bl.length < EN_AZ_BACAK) continue;
     // Parça gerçekten kullanılıyor olmalı: beslemesi bağlı
     if (!bl.some((p) => p.hat && c.ray(p.hat) && !c.toprakMi(p.hat))) continue;
+    const anahtar = RF_ANAHTAR(bl);
     for (const p of bl) {
       if (!p.hat || !['input', 'bidirectional', 'passive', 'unspecified'].includes(p.tur)) continue;
       const parcalar = p.ad.split('/').filter(Boolean), dusuk = DUSUKTE_ETKIN(p.ad), a = sadeAd(p.ad).replace(/^\//, '');
@@ -8730,7 +8761,8 @@ function kapaliBaglanan(c) {
       if (bl.some((q) => q !== p && q.hat === p.hat && /^(VIN|VI|IN|INPUT|PVIN|VCC|VDD|V\+)\d*$/.test(sadeAd(q.ad)))) { if (c.toprakMi(p.hat)) continue; }
       const toprakta = c.toprakMi(p.hat), beslemede = !toprakta && c.ray(p.hat) && !GUC_ISARETI.test(sonAd(p.hat)) && (c.gv(p.hat) === null || c.gv(p.hat) > 0);
       let x = null;
-      if (toprakta && !dusuk && CALISTIRMA.test(a)) x = ['çalıştırma', 'toprağa bağlı; bu uç düşük seviyedeyken parça kapalıdır', 'Bacağı artı beslemeye (gerekirse dirençle) ya da denetleyiciye bağlayın.'];
+      if (anahtar && CALISTIRMA.test(a)) { if (beslemede && YUKSEKTE_KAPALI.test(kimlik(so))) x = ['yol kesme', `"${hatGorunenAd(p.hat.ad)}" beslemesine bağlı; bu anahtarda yüksek seviye bütün yolları keser`, 'Bacağı toprağa ya da denetleyiciye bağlayın.']; }
+      else if (toprakta && !dusuk && CALISTIRMA.test(a)) x = ['çalıştırma', 'toprağa bağlı; bu uç düşük seviyedeyken parça kapalıdır', 'Bacağı artı beslemeye (gerekirse dirençle) ya da denetleyiciye bağlayın.'];
       else if (toprakta && dusuk && DURDURMA.test(a)) x = ['durdurma / sıfırlama', 'toprağa bağlı; düşük seviyede etkin olduğu için parça sürekli durdurulmuş kalır', 'Bacağı artı beslemeye çekin ya da denetleyiciye bağlayın.'];
       else if (beslemede && dusuk && SUSTURMA.test(a)) x = ['etkinleştirme', `"${hatGorunenAd(p.hat.ad)}" beslemesine bağlı; düşük seviyede etkin olduğu için çıkışlar hiç açılmaz`, 'Bacağı toprağa ya da denetleyiciye bağlayın.'];
       if (!x) continue;
@@ -11218,6 +11250,70 @@ function birlestir(ad, parcalar) {
 return { UCGEN_SINIRI, agKur, kutusu, stlOku, parcaAdi, birlestir };
 })();
 
+// ===== src/mekanik/dxf.mjs
+__m["src/mekanik/dxf.mjs"] = (function () {
+// DXF çizimindeki daireleri okur (sac, ön panel, akrilik kutu kesimleri). Yalnız metin biçimi; ikili DXF desteklenmez.
+const BIRIM_MM = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000, 8: 25.4e-6, 9: 0.0254 };
+const EN_COK_DERINLIK = 4, EN_COK_DAIRE = 5000;
+
+/** @returns {{ad: string, daireler: {x: number, y: number, r: number, katman: string}[], birim: 'mm'|'inç'|'yazılmamış'|string, olcek: number}} */
+function dxfOku(ad, metin) {
+  const S = metin.split(/\r\n|\r|\n/), P = [];
+  for (let i = 0; i + 1 < S.length; i += 2) { const k = parseInt(S[i], 10); if (Number.isNaN(k)) throw new Error(`${ad}: geçerli bir metin DXF dosyası değil.`); P.push([k, S[i + 1].trim()]); }
+  if (!P.some(([k, v]) => k === 0 && v === 'SECTION')) throw new Error(`${ad}: geçerli bir metin DXF dosyası değil.`);
+  let bolum = '', birimKodu = 0, blok = null, n = null; const bloklar = new Map(), ana = [];
+  const kapat = () => { if (n) (blok ? blok.ogeler : bolum === 'ENTITIES' ? ana : []).push(n); n = null; };
+  for (let i = 0; i < P.length; i++) {
+    const [k, v] = P[i];
+    if (k === 0) {
+      kapat();
+      if (v === 'SECTION') { bolum = P[i + 1]?.[0] === 2 ? P[i + 1][1] : ''; continue; }
+      if (v === 'BLOCK') { blok = { ad: '', x: 0, y: 0, ogeler: [], bas: true }; continue; }
+      if (v === 'ENDBLK') { if (blok) bloklar.set(blok.ad, blok); blok = null; continue; }
+      if (blok) blok.bas = false;
+      n = { t: v, katman: '0', X: [], Y: [], b: [], r: 0, ad: '', sx: 1, sy: 1, aci: 0, z: 1, kapali: 0 };
+      continue;
+    }
+    if (bolum === 'HEADER' && k === 9 && v === '$INSUNITS') birimKodu = parseInt(P[i + 1]?.[1] ?? '0', 10);
+    if (blok?.bas) { if (k === 2) blok.ad = v; else if (k === 10) blok.x = Number(v); else if (k === 20) blok.y = Number(v); }
+    if (!n) continue;
+    if (k === 8) n.katman = v; else if (k === 10) n.X.push(Number(v)); else if (k === 20) n.Y.push(Number(v)); else if (k === 40) n.r = Number(v); else if (k === 2) n.ad = v;
+    else if (k === 41) n.sx = Number(v); else if (k === 42) { n.sy = Number(v); n.b.push([n.X.length - 1, Number(v)]); } else if (k === 50) n.aci = Number(v); else if (k === 230) n.z = Number(v); else if (k === 70) n.kapali = Number(v) & 1;
+  }
+  kapat();
+  const daireler = [], ekle = (x, y, r, katman) => { if (r > 0 && Number.isFinite(x + y + r) && daireler.length < EN_COK_DAIRE) daireler.push({ x, y, r, katman }); };
+  const gez = (ogeler, f, olcek, derin) => {
+    for (const o of ogeler) {
+      const z = o.z < 0 ? -1 : 1;
+      if (o.t === 'CIRCLE') ekle(...f(o.X[0] * z, o.Y[0]), o.r * olcek, o.katman);
+      // İki yarım yaydan oluşan kapalı çoklu çizgi de dairedir.
+      else if (o.t === 'LWPOLYLINE' && o.X.length === 2 && o.kapali && o.b.length === 2 && o.b.every(([, b]) => Math.abs(Math.abs(b) - 1) < 1e-3)) ekle(...f((o.X[0] + o.X[1]) / 2, (o.Y[0] + o.Y[1]) / 2), (Math.hypot(o.X[0] - o.X[1], o.Y[0] - o.Y[1]) / 2) * olcek, o.katman);
+      else if (o.t === 'INSERT' && derin < EN_COK_DERINLIK && bloklar.has(o.ad)) {
+        const b = bloklar.get(o.ad), a = (o.aci * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a), sx = o.sx || 1, sy = o.sy || 1;
+        if (Math.abs(Math.abs(sx) - Math.abs(sy)) > 1e-6) continue;   // eşit ölçeklenmemiş daire elips olur
+        gez(b.ogeler, (x, y) => { const u = (x - b.x) * sx, v = (y - b.y) * sy; return f((o.X[0] + u * c - v * s) * z, o.Y[0] + u * s + v * c); }, olcek * Math.abs(sx), derin + 1);
+      }
+    }
+  };
+  gez(ana, (x, y) => [x, y], 1, 0);
+  const olcek = BIRIM_MM[birimKodu] ?? 1;
+  return { ad, daireler, birim: birimKodu === 0 ? 'yazılmamış' : birimKodu === 4 ? 'mm' : birimKodu === 1 ? 'inç' : `kod ${birimKodu}`, olcek };
+}
+/** Çizimin dairelerini hizalama için eksen kümesine çevirir (aynı merkezdekiler tek eksendir). */
+function dxfEksenleri(c, olcek = c.olcek) {
+  const E = [], izgara = new Map(), an = (x, y) => `${Math.round(x / 0.2)},${Math.round(y / 0.2)}`;
+  for (const d of c.daireler) {
+    const x = d.x * olcek, y = d.y * olcek, r = d.r * olcek; if (r < 0.7 || r > 5) continue;
+    let e = null; for (let i = -1; i <= 1 && !e; i++) for (let j = -1; j <= 1 && !e; j++) e = izgara.get(an(x + 0.2 * i, y + 0.2 * j)) ?? null;
+    if (!e) { e = { u: x, v: y, ogeler: [] }; izgara.set(an(x, y), e); E.push(e); }
+    e.ogeler.push({ h: 0, r, tur: 'delik', dolu: false, yon: 1, derin: 0 });
+  }
+  return { n: [0, 0, 1], eu: [1, 0, 0], ev: [0, 1, 0], eksenler: E };
+}
+
+return { dxfOku, dxfEksenleri };
+})();
+
 // ===== src/mekanik/kurallar_mekanik.mjs
 __m["src/mekanik/kurallar_mekanik.mjs"] = (function () {
 // Kart ile kutunun uyumu: vida delikleri, sığma, soket açıklıkları, parça yüksekliği; montajda iç içe geçen parçalar.
@@ -11229,6 +11325,7 @@ const { kartBicimi, icinde, kenaraUzaklik } = __m["src/mekanik/kart_bicimi.mjs"]
 const { kesit, KesitAlani } = __m["src/mekanik/kesit.mjs"];
 const { soketTuru, parcaBoyu } = __m["src/mekanik/soketler.mjs"];
 const { birlestir } = __m["src/mekanik/ag.mjs"];
+const { dxfEksenleri } = __m["src/mekanik/dxf.mjs"];
 
 const SIKI_MM = 0.15;             // tasarımda aynı noktaya konmuş sayılan delik–eksen uzaklığı
 const KAYMA_MM = 0.4;             // bundan büyük kayma bildirilir
@@ -11478,10 +11575,11 @@ function montajKurali(l, r, ekle, kapsam, denetlenemeyen) {
 /**
  * @param {object[]} kartlar kartOku() çıktıları
  * @param {object[]} parcalar üçgen ağlar (ag.mjs)
- * @param {{cakisma?: (parcalar: object[]) => object[], ilerleme?: (m: string) => void}} [secenek]
+ * @param {{cizimler?: object[], cakisma?: (parcalar: object[]) => object[], ilerleme?: (m: string) => void}} [secenek]
  * @returns {{bulgular: object[], kapsam: string[], denetlenemeyen: string[], esler: object[]}}
  */
 function mekanikDenetle(kartlar, parcalar, secenek = {}) {
+  const cizimler = secenek.cizimler ?? [];
   const bulgular = [], kapsam = [], denetlenemeyen = [], esler = [], ekle = (f) => bulgular.push(f), ilerleme = secenek.ilerleme ?? (() => {});
   const dosyalar = new Map(), satirlar = [];
   for (const p of parcalar) { if (!dosyalar.has(p.dosya)) dosyalar.set(p.dosya, []); dosyalar.get(p.dosya).push(p); }
@@ -11497,6 +11595,7 @@ function mekanikDenetle(kartlar, parcalar, secenek = {}) {
     if (!b.dis) { denetlenemeyen.push(`${kisa(b.ad)}: kartın kapalı bir dış hattı yok; kutuyla karşılaştırılamadı.`); continue; }
     kartKurallariMekanik(kart, b, ekle);
     const govdeler = govdelerAl(b);
+    if (cizimler.length) { ilerleme(`${kisa(b.ad)} kesim çizimleriyle karşılaştırılıyor`); cizimKurallari(b, cizimler, ekle, satirlar, denetlenemeyen); }
     if (b.baglanti.length < 2) { if (govdeler.length) denetlenemeyen.push(`${kisa(b.ad)}: kartta en az iki vida deliği bulunamadı; kartın kutudaki yeri belirlenemediği için uyum denetlenmedi.`); continue; }
     let nk = null;
     const noktaAl = () => (nk ??= (() => { const adim = Math.max(0.2, Math.sqrt(Math.abs(b.dis.length ? alanKaba(b.dis) : 1) / 60000)); return { noktalar: ornekNoktalar(b, adim), adim }; })());
@@ -11530,9 +11629,39 @@ function mekanikDenetle(kartlar, parcalar, secenek = {}) {
     ilerleme('Montajda iç içe geçen parçalar aranıyor');
     montajKurali(l, secenek.cakisma(l), ekle, kapsam, denetlenemeyen);
   }
+  if (kartlar.length && cizimler.length) kapsam.push('DXF çizimlerinde yalnız dairelerin yeri kartın vida delikleriyle karşılaştırıldı. Kesim çizgileri, büküm payları ve yazılı ölçüler denetlenmedi.');
   if (kartlar.length && parcalar.length) kapsam.push('Kart ile kutu arasında bakılanlar: vida deliklerinin yeri, kartın kutuya sığması, kenardaki USB, HDMI, ağ ve besleme soketlerinin açıklığı, boyu kılıf adında yazan parçaların yüksekliği. Bakılmayanlar: dayanım, su geçirmezlik, ısı, vida boyu, düğme ve ekran açıklıkları.');
-  const tablo = { ad: 'Proje denetimi: kart ve kutu', aciklama: 'Kartın her 3B parçaya, vida delikleri tutturularak oturtulması. "Tutan delik" kaç vida deliğinin parçadaki delik ya da direkle aynı noktaya geldiğidir. Karta uymayan parçalar projenin başka parçaları olabilir; bu bir hata değildir.', basliklar: ['3B parça', 'Ölçü (mm)', 'Tutan delik', 'Sonuç'], satirlar: tabloKisalt(satirlar) };
+  const tablo = { ad: 'Proje denetimi: kart ve kutu', aciklama: 'Kartın her 3B parçaya ve kesim çizimine, vida delikleri tutturularak oturtulması. "Tutan delik" kaç vida deliğinin parçadaki delik ya da direkle aynı noktaya geldiğidir. Karta uymayan parçalar projenin başka parçaları olabilir; bu bir hata değildir.', basliklar: ['Kutu ya da çizim', 'Ölçü (mm)', 'Tutan delik', 'Sonuç'], satirlar: tabloKisalt(satirlar) };
   return { bulgular, kapsam, denetlenemeyen, esler, tablo };
+}
+const DXF_EN_COK = 400, DXF_BENZER = 40;
+/** Kart ile 2B kesim çizimi: vida delikleri çizimdeki dairelerle aynı aralıkta mı? */
+function cizimDenetle(b, c) {
+  if (b.baglanti.length < 3) return { durum: 'delik' };
+  // Birim yazılmamışsa önce mm, tutmazsa inç denenir.
+  for (const olcek of c.birim === 'yazılmamış' ? [1, 25.4] : [c.olcek]) {
+    const k = dxfEksenleri(c, olcek); if (k.eksenler.length < 3) continue;
+    if (k.eksenler.length > DXF_EN_COK) return { durum: 'cok' };
+    const r = konumlariBul(b.baglanti, [k]);
+    if (r.tutan >= 3) { const l = r.konumlar.map((q) => kayanlar(b, q)).filter(Boolean).sort((p, q) => q.konum.ciftler.length - p.konum.ciftler.length || p.liste.length - q.liste.length); if (l.length) return { durum: 'tam', tutan: l[0].konum.ciftler.length, kayan: l[0].liste }; }
+    if (k.eksenler.length <= DXF_BENZER && b.baglanti.length >= 4) { const y = yakinDuzen(b.baglanti, [k], 3); if (y && y.enBuyuk > KAYMA_MM) return { durum: 'yakin', yakin: y }; }
+  }
+  return { durum: 'yok' };
+}
+function cizimKurallari(b, cizimler, ekle, satirlar, denetlenemeyen) {
+  const S = cizimler.map((c) => ({ c, r: cizimDenetle(b, c) })), tamVar = S.some((x) => x.r.durum === 'tam');
+  for (const { c, r } of S) {
+    const ad = kisa(c.ad); let sonuc = r.durum === 'tam' ? 'uyuyor' : 'bu karta uymuyor';
+    if (r.durum === 'cok') denetlenemeyen.push(`${ad}: çizimde çok fazla daire var; kart delikleriyle karşılaştırılmadı.`);
+    if (r.durum === 'tam' && r.kayan.length && r.kayan.length < r.tutan) {
+      const a = r.kayan[0].delik, en = Math.max(...r.kayan.map((k) => k.kayma)); sonuc = 'bulgu var';
+      ekle(M({ kod: 'M10', duzey: en > 1 ? DUZEY.HATA : DUZEY.UYARI, guven: GUVEN.MUHTEMEL, baslik: 'Vida deliğinin yeri kesim çizimiyle tutmuyor', konum: `${kisa(b.ad)} ile ${ad}: ${r.kayan.map((k) => k.delik.ref || 'delik').join(', ')}`, nerede: { kart: true, x: a.x, y: -a.y }, isaretler: r.kayan.slice(1).map((k) => ({ kart: true, x: k.delik.x, y: -k.delik.y })), neden: `${r.tutan} delik çizimle tam tutuyor, ${r.kayan.map((k) => `${k.delik.ref || 'bir delik'} ise ${sy(k.kayma)} mm kaymış`).join(', ')}.`, duzeltme: 'Kesimden önce kartta ya da çizimde bu deliği düzeltin. Çizim ile kart ayrı sürümlerden olabilir; önce güncel dosyaları karşılaştırdığınızdan emin olun.', kaynak: 'Kart ve DXF dosyasındaki ölçüler' }));
+    } else if (r.durum === 'yakin' && !tamVar) {
+      sonuc = 'delik düzeni tutmuyor';
+      ekle(M({ kod: 'M10', duzey: DUZEY.UYARI, guven: GUVEN.MUHTEMEL, baslik: 'Vida deliklerinin düzeni kesim çizimiyle tutmuyor', konum: `${kisa(b.ad)} ile ${ad}`, nerede: { kart: true, x: b.baglanti[0].x, y: -b.baglanti[0].y }, neden: `Çizimde de ${b.baglanti.length} eş daire var, ama aralıkları başka: en iyi oturuşta bile bir delik ${sy(r.yakin.enBuyuk)} mm kayık kalıyor.`, duzeltme: 'Çizimdeki delik aralıklarını karta göre düzeltin. Bu çizim başka bir parçaya aitse bulguyu yok sayın.', kaynak: 'Kart ve DXF dosyasındaki ölçüler' }));
+    }
+    satirlar.push([ad, `${c.daireler.length} daire (birim: ${c.birim})`, r.durum === 'tam' ? `${r.tutan} / ${b.baglanti.length}` : '–', sonuc]);
+  }
 }
 const EN_COK_UYMAYAN = 5;
 /** Önce karta oturan parçalar; uymayanların yalnız ilk birkaçı. */
@@ -11550,6 +11679,131 @@ const alanKaba = (P) => { const X = P.map((p) => p[0]), Y = P.map((p) => p[1]); 
 return { mekanikDenetle };
 })();
 
+// ===== src/liste/kurallar_liste.mjs
+__m["src/liste/kurallar_liste.mjs"] = (function () {
+// Parça listesi ve dizgi listesi ile kartın karşılaştırılması.
+const { bulgu, DUZEY, GUVEN } = __m["src/bulgu.mjs"];
+
+const EN_AZ_ORTAK = 0.6;          // listedeki adların bu kadarı kartta yoksa liste bu kartın değildir
+const ESKI_LISTE = 0.25;          // kartta olmayanların oranı bunu aşarsa tek tek değil, "liste eski" diye yazılır
+const KAYMA_MM = 1;
+const DIZILMEZ = /^(H|MH|FID|TP|LOGO|G|REF|MK|NT|JP|SJ|PAD|HOLE)\d/i;
+const DIZILMEZ_AD = /test_?\s*p(ad|oint)|(^|[:_ ])TP_|fiduc|mounting_?hole|logo/i;
+const M = (b) => bulgu({ grup: 'liste', guven: GUVEN.KESIN, ...b });
+const kisa = (y) => y.split('/').pop();
+const say = (l, n = 8) => l.slice(0, n).join(', ') + (l.length > n ? ` ve ${l.length - n} parça daha` : '');
+const sy = (x) => String(Math.round(x * 10) / 10).replace('.', ',');
+
+const CARPAN = { p: 1e-12, n: 1e-9, u: 1e-6, µ: 1e-6, μ: 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9, R: 1, r: 1, Ω: 1, '': 1 };
+/** "4k7", "100nF 16V", "0R1", "10 kΩ" → sayı. Türü ref harfi belirler; anlaşılmazsa null. */
+function degerSayi(m, tur) {
+  const t = m.trim().replace(/(\d),(\d)/g, '$1.$2').replace(/ohms?/i, 'Ω');
+  let e = /^(\d+)([pnuµμmkKMGRr])(\d+)(?![\d.])/.exec(t);
+  if (e) return Number(`${e[1]}.${e[3]}`) * CARPAN[e[2]];
+  e = /^(\d*\.?\d+)\s*([pnuµμmkKMGRrΩ]?)(F|H|Ω)?(?=$|[\s/,;_±(-])/.exec(t);
+  if (!e || (!e[2] && !e[3] && tur !== 'R')) return null;
+  if (tur === 'R' ? e[3] === 'F' || e[3] === 'H' || /[pnuµμ]/.test(e[2]) : /[kKGRrΩ]/.test(e[2])) return null;
+  if (tur !== 'R' && e[2] === 'M') return null;
+  return Number(e[1]) * CARPAN[e[2]];
+}
+const tur = (ref) => (/^R\d/.test(ref) ? 'R' : /^C\d/.test(ref) ? 'C' : /^L\d/.test(ref) ? 'L' : null);
+
+/** Kartın dizilen parçaları: ad → { kilif, deger, yuz } */
+function kartParcalari(kart) {
+  const m = new Map();
+  for (const k of kart.kiliflar) if (k.ref && /\d/.test(k.ref) && !m.has(k.ref)) m.set(k.ref, k);
+  return m;
+}
+/** Listenin ait olduğu kart: adların en çoğu bulunan. @returns {number} sıra no ya da -1 */
+function listeninKarti(liste, kartlar) {
+  const refler = [...new Set(liste.satirlar.flatMap((s) => s.refler))]; let en = -1, oran = EN_AZ_ORTAK;
+  kartlar.forEach((k, i) => { if (!k) return; const P = kartParcalari(k), n = refler.filter((r) => P.has(r)).length, ters = n / Math.max(1, Math.min(P.size, refler.length)), o = Math.min(1, n / refler.length) + 0.001 * ters + (kisa(liste.ad).toLowerCase().includes(kisa(k.dosyaAdi).replace(/\.\w+$/, '').toLowerCase()) ? 0.0005 : 0); if (o > oran) { oran = o; en = i; } });
+  return en;
+}
+
+/** Okunabilen direnç, kondansatör ve bobin değerleri karttakinden farklı olanlar */
+function degerFarklari(liste, P) {
+  const l = [];
+  for (const s of liste.satirlar) if (!s.dnp && s.deger) for (const r of s.refler) {
+    const k = P.get(r), t = tur(r); if (!k || !t) continue;
+    const a = degerSayi(s.deger, t), b = degerSayi(k.deger, t);
+    if (a !== null && b !== null && Math.abs(a - b) > 0.02 * Math.max(a, b)) l.push({ r, k, deger: s.deger });
+  }
+  return l;
+}
+/** Aynı kartın aynı parçalarını sayan birden çok listeden karta en iyi uyan kalır; ötekiler başka sürümdür. */
+function eskileriAyir(listeler, P) {
+  const B = listeler.map((l) => { const R = new Set(l.satirlar.flatMap((s) => s.refler)); return { l, R, puan: degerFarklari(l, P).length + 2 * [...R].filter((r) => !P.has(r)).length }; }).sort((a, b) => a.puan - b.puan || b.R.size - a.R.size), kalan = [], eski = [];
+  for (const x of B) (kalan.some((y) => y.l.tur === x.l.tur && y.puan < x.puan && [...x.R].filter((r) => y.R.has(r)).length > 0.5 * x.R.size) ? eski : kalan).push(x);
+  return { kalan: kalan.map((x) => x.l), eski: eski.map((x) => x.l) };
+}
+
+function bomKurallari(liste, P, ekle) {
+  const ad = kisa(liste.ad), yer = (k) => (k ? { kart: true, x: k.x, y: k.y } : null), gorulen = new Map();
+  for (const s of liste.satirlar) {
+    if (s.adet !== null && Number.isInteger(s.adet) && s.adet > 0 && s.adet !== new Set(s.refler).size && s.refler.length > 1 && !s.dnp) ekle(M({ kod: 'L02', duzey: DUZEY.UYARI, baslik: 'Parça listesinde adet ile ad sayısı farklı', konum: `${ad}, ${s.no}. satır`, nerede: yer(P.get(s.refler[0])), neden: `Satırda adet ${s.adet} yazıyor, ama ${new Set(s.refler).size} parça adı var: ${say(s.refler)}.`, duzeltme: 'Adedi ya da eksik/fazla parça adını düzeltin; yanlış adet eksik malzeme alınmasına yol açar.', kaynak: 'Parça listesi' }));
+    for (const r of s.refler) { const o = gorulen.get(r); if (o && o !== s && !o.dnp && !s.dnp) ekle(M({ kod: 'L03', duzey: DUZEY.HATA, guven: GUVEN.MUHTEMEL, baslik: 'Aynı parça listede iki kez yazılmış', konum: `${ad}: ${r}`, nerede: yer(P.get(r)), parca: r, neden: `${r}, ${o.no}. ve ${s.no}. satırda geçiyor${o.deger !== s.deger ? ` ("${o.deger}" ve "${s.deger}")` : ''}.`, duzeltme: 'Parçayı tek satırda bırakın.', kaynak: 'Parça listesi' })); gorulen.set(r, s); }
+  }
+  const fark = degerFarklari(liste, P);
+  if (fark.length) ekle(M({ kod: 'L04', duzey: DUZEY.HATA, guven: GUVEN.MUHTEMEL, baslik: 'Parça listesindeki değer karttakinden farklı', konum: `${ad}: ${say(fark.map((f) => f.r), 4)}`, nerede: yer(fark[0].k), isaretler: fark.slice(1, 40).map(({ k }) => ({ kart: true, x: k.x, y: k.y })), parca: fark[0].r, neden: `${say(fark.map((f) => `${f.r} listede "${f.deger}", kartta "${f.k.deger}"`))}.${fark.length > 5 ? ' Bu kadar çok fark, listenin eski bir sürümden kaldığını düşündürür.' : ''}`, duzeltme: 'Hangisi doğruysa ötekini ona göre düzeltin ve listeyi karttan yeniden üretin. Dizgi listedeki değerle yapılır.', kaynak: 'Parça listesi ve kart dosyası' }));
+}
+/** Aynı değerde ve kılıftaki eşleri listelerde olduğu hâlde kendisi hiçbir listede olmayan parça */
+function eksikKurali(listeler, P, ekle) {
+  const yer = (k) => ({ kart: true, x: k.x, y: k.y }), ad = listeler.map((l) => kisa(l.ad)).join(', '), gorulen = new Set(listeler.flatMap((l) => l.satirlar.flatMap((s) => s.refler)));
+  const es = new Map(); for (const r of gorulen) { const k = P.get(r); if (k) es.set(`${k.ad}|${k.deger}`, r); }
+  const eksik = [...P].filter(([r, k]) => !gorulen.has(r) && !DIZILMEZ.test(r) && !DIZILMEZ_AD.test(`${k.ad} ${k.deger}`) && !k.nitelikler.some((n) => /^(dnp|exclude_from_bom|board_only)$/.test(n)) && k.deger && es.has(`${k.ad}|${k.deger}`));
+  if (eksik.length) ekle(M({ kod: 'L05', duzey: DUZEY.UYARI, guven: GUVEN.MUHTEMEL, baslik: 'Kartta olup parça listesinde olmayan parça', konum: `${ad}: ${say(eksik.map((e) => e[0]), 4)}`, nerede: yer(eksik[0][1]), isaretler: eksik.slice(1, 40).map(([, k]) => ({ kart: true, x: k.x, y: k.y })), neden: `${say(eksik.map(([r, k]) => `${r} (${k.deger})`))} kartta var, listede yok; oysa aynı değer ve kılıftaki eşleri listede (ör. ${es.get(`${eksik[0][1].ad}|${eksik[0][1].deger}`)}).`, duzeltme: 'Parça takılacaksa listeye ekleyin. Bilerek boş bırakılacaksa kartta "takılmayacak" diye işaretleyin.', kaynak: 'Parça listesi ve kart dosyası' }));
+}
+function fazlaKurali(liste, P, ekle) {
+  const refler = [...new Set(liste.satirlar.filter((s) => !s.dnp).flatMap((s) => s.refler))], fazla = refler.filter((r) => !P.has(r));
+  if (!fazla.length) return false;
+  const eski = fazla.length / refler.length > ESKI_LISTE;
+  ekle(M({ kod: 'L01', duzey: DUZEY.UYARI, guven: GUVEN.MUHTEMEL, baslik: eski ? 'Liste bu kartın başka bir sürümüne ait görünüyor' : 'Listede olup kartta olmayan parça', konum: `${kisa(liste.ad)}: ${say(fazla, 4)}`, neden: `Listedeki ${refler.length} parçadan ${fazla.length} tanesi kartta yok: ${say(fazla)}.`, duzeltme: 'Listeyi güncel karttan yeniden üretin. Parça karttan bilerek çıkarıldıysa ya da kart dışı bir parçaysa listede ayrı gösterin.', kaynak: 'Liste ve kart dosyası' }));
+  return eski;
+}
+const ortanca = (l) => { const s = [...l].sort((a, b) => a - b); return s[s.length >> 1]; };
+function cplKurallari(liste, P, ekle) {
+  const ad = kisa(liste.ad), l = liste.satirlar.filter((s) => s.refler.length === 1 && P.has(s.refler[0]) && s.x !== null && s.y !== null).map((s) => ({ s, k: P.get(s.refler[0]) }));
+  const ters = l.filter(({ s, k }) => s.yuz && s.yuz !== (k.katman === 'F.Cu' ? 'ust' : 'alt'));
+  if (ters.length) ekle(M({ kod: 'L06', duzey: DUZEY.HATA, guven: ters.length === l.length ? GUVEN.MUHTEMEL : GUVEN.KESIN, baslik: 'Dizgi listesinde yanlış yüz', konum: `${ad}: ${say(ters.map((t) => t.s.refler[0]), 4)}`, nerede: { kart: true, x: ters[0].k.x, y: ters[0].k.y }, isaretler: ters.slice(1, 40).map(({ k }) => ({ kart: true, x: k.x, y: k.y })), neden: `${say(ters.map(({ s }) => `${s.refler[0]} (listede ${s.yuz === 'ust' ? 'üst' : 'alt'} yüz)`))}: kartta öbür yüzde.`, duzeltme: 'Dizgi listesini güncel karttan yeniden üretin.', kaynak: 'Dizgi listesi ve kart dosyası' }));
+  if (l.length < 4) return;
+  // Alt yüz x'i aynalanmış olabilir; her yüz için başlangıç farkı ortancadan bulunur.
+  const kayan = [];
+  for (const yuz of ['F.Cu', 'B.Cu']) {
+    const g = l.filter((q) => q.k.katman === yuz); if (g.length < 4) continue;
+    let en = null;
+    for (const a of [1, -1]) for (const b of [1, -1]) { const X = g.map((q) => q.s.x - a * q.k.x), Y = g.map((q) => q.s.y - b * q.k.y), ox = ortanca(X), oy = ortanca(Y), f = g.map((q, i) => Math.hypot(X[i] - ox, Y[i] - oy)), m = ortanca(f), t = f.reduce((s, x) => s + Math.min(x, 5), 0); if (!en || t < en.t) en = { m, f, t }; }
+    if (en.m > 0.2) return;   // koordinat düzeni anlaşılamadı
+    g.forEach((q, i) => { const B = q.k.uclar, r = B.length ? Math.max(...B.map((u) => Math.hypot(u.x - q.k.x, u.y - q.k.y))) : 0; if (en.f[i] > Math.max(KAYMA_MM, r + 0.5)) kayan.push({ ...q, f: en.f[i] }); });
+  }
+  if (kayan.length) ekle(M({ kod: 'L07', duzey: DUZEY.HATA, guven: GUVEN.MUHTEMEL, baslik: 'Dizgi listesindeki yer karttakinden farklı', konum: `${ad}: ${say(kayan.map((q) => q.s.refler[0]), 4)}`, nerede: { kart: true, x: kayan[0].k.x, y: kayan[0].k.y }, isaretler: kayan.slice(1, 40).map(({ k }) => ({ kart: true, x: k.x, y: k.y })), neden: `${say(kayan.map((q) => `${q.s.refler[0]} ${sy(q.f)} mm`))} kaymış; öteki parçaların yeri tutuyor. Liste, parçalar taşınmadan önce üretilmiş olabilir.`, duzeltme: 'Dizgi listesini güncel karttan yeniden üretin; makine parçayı yanlış yere koyar.', kaynak: 'Dizgi listesi ve kart dosyası' }));
+}
+
+/**
+ * @param {object[]} listeler listeOku() çıktıları (bu karta ait olanlar)
+ * @returns {{bulgular: object[], kapsam: string[], satirlar: string[][]}}
+ */
+function listeDenetle(kart, listeler) {
+  const bulgular = [], kapsam = [], satirlar = [], P = kartParcalari(kart), ekle = (b) => bulgular.push(b), guncel = { bom: [], cpl: [] };
+  const { kalan, eski: eskiler } = eskileriAyir(listeler, P);
+  for (const l of kalan) {
+    const bas = bulgular.length, eski = fazlaKurali(l, P, ekle);
+    if (!eski) { if (l.tur === 'bom') bomKurallari(l, P, ekle); else cplKurallari(l, P, ekle); guncel[l.tur].push(l); }
+    satirlar.push([kisa(l.ad), l.tur === 'bom' ? 'Parça listesi' : 'Dizgi listesi', String(new Set(l.satirlar.flatMap((s) => s.refler)).size), bulgular.length > bas ? 'bulgu var' : 'kartla uyuşuyor']);
+  }
+  if (guncel.bom.length) eksikKurali(guncel.bom, P, ekle);
+  for (const l of eskiler) satirlar.push([kisa(l.ad), l.tur === 'bom' ? 'Parça listesi' : 'Dizgi listesi', String(new Set(l.satirlar.flatMap((s) => s.refler)).size), 'eski sürüm; başka liste daha iyi uyuyor']);
+  if (guncel.bom.length === 1 && guncel.cpl.length === 1) {
+    const B = new Set(guncel.bom[0].satirlar.filter((s) => !s.dnp).flatMap((s) => s.refler)), C = new Set(guncel.cpl[0].satirlar.flatMap((s) => s.refler)), yok = [...B].filter((r) => !C.has(r) && P.has(r) && P.get(r).uclar.some((u) => u.tur === 'smd') && !P.get(r).uclar.some((u) => u.tur === 'thru_hole'));
+    if (yok.length && yok.length <= 0.25 * B.size) ekle(M({ kod: 'L08', duzey: DUZEY.UYARI, guven: GUVEN.MUHTEMEL, baslik: 'Parça listesinde olup dizgi listesinde olmayan parça', konum: `${kisa(guncel.cpl[0].ad)}: ${say(yok, 4)}`, nerede: { kart: true, x: P.get(yok[0]).x, y: P.get(yok[0]).y }, neden: `${say(yok)} parça listesinde var, dizgi listesinde yok; makine bu parçaları takmaz.`, duzeltme: 'Parçayı dizgi listesine ekleyin ya da elle takılacaksa parça listesinde bunu belirtin.', kaynak: 'Parça listesi ve dizgi listesi' }));
+  }
+  if (listeler.length) kapsam.push('Parça ve dizgi listelerinde bakılanlar: adlar, adet, yineleme, direnç, kondansatör ve bobin değerleri, yüz ve yer. Bakılmayanlar: sipariş numarasının doğru parçayı gösterip göstermediği, dönüş açısı ve kılıf adı.');
+  return { bulgular, kapsam, satirlar };
+}
+
+return { degerSayi, listeninKarti, listeDenetle };
+})();
+
 // ===== src/denetle.mjs
 __m["src/denetle.mjs"] = (function () {
 // Denetimin tamamı: dosyalar → proje → bağlantı listesi → kurallar → sıralı bulgular + kapsam.
@@ -11564,8 +11818,9 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 const { mekanikDenetle } = __m["src/mekanik/kurallar_mekanik.mjs"];
+const { listeDenetle } = __m["src/liste/kurallar_liste.mjs"];
 
-const SURUM = '2.7.0';
+const SURUM = '2.8.0';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
@@ -11604,9 +11859,25 @@ function mekanikEkle(sonuc, parcalar, secenek = {}) {
   if (!sonuc.kart) return sonuc;
   const t0 = Date.now(), r = mekanikDenetle([sonuc.kart], parcalar, secenek);
   sonuc.bulgular.push(...r.bulgular); sonuc.kapsam.push(...r.kapsam); sonuc.denetlenemeyen.push(...r.denetlenemeyen);
-  if (parcalar.length) sonuc.tablolar.unshift(r.tablo);
-  else sonuc.kapsam.push('Projede 3B kutu dosyası (.step, .stl) yok; kart ile kutunun uyumu denetlenmedi.');
-  sonuc.ozet.ucBoyut = new Set(parcalar.map((p) => p.dosya)).size; sonuc.sure.mekanik = Date.now() - t0; sonuc.sure.toplam += sonuc.sure.mekanik;
+  const cizimler = secenek.cizimler ?? [];
+  if (parcalar.length || cizimler.length) sonuc.tablolar.unshift(r.tablo);
+  if (!parcalar.length) sonuc.kapsam.push('Projede 3B kutu dosyası (.step, .stl) yok; kart ile kutunun uyumu denetlenmedi.');
+  sonuc.ozet.ucBoyut = new Set(parcalar.map((p) => p.dosya)).size; sonuc.ozet.cizim = cizimler.length; sonuc.sure.mekanik = Date.now() - t0; sonuc.sure.toplam += sonuc.sure.mekanik;
+  sayilariYaz(sonuc);
+  return sonuc;
+}
+
+/**
+ * Kartı kendi parça ve dizgi listeleriyle karşılaştırır. denetle()'den sonra çağrılır.
+ * @param {object[]} listeler listeOku() çıktıları
+ */
+function listeEkle(sonuc, listeler) {
+  if (!sonuc.kart) return sonuc;
+  if (!listeler.length) { sonuc.kapsam.push('Projede bu karta uyan parça listesi ya da dizgi listesi (.csv) yok; listeler denetlenmedi.'); return sonuc; }
+  const t0 = Date.now(), r = listeDenetle(sonuc.kart, listeler);
+  sonuc.bulgular.push(...r.bulgular); sonuc.kapsam.push(...r.kapsam);
+  sonuc.tablolar.unshift({ ad: 'Parça ve dizgi listeleri', aciklama: 'Listelerin kartla karşılaştırılması.', basliklar: ['Dosya', 'Tür', 'Parça sayısı', 'Sonuç'], satirlar: r.satirlar, kaynak: null });
+  sonuc.ozet.liste = listeler.length; sonuc.sure.toplam += Date.now() - t0;
   sayilariYaz(sonuc);
   return sonuc;
 }
@@ -11698,7 +11969,7 @@ function denetle(dosyalar, secenek = {}) {
   return sonuc;
 }
 
-return { SURUM, mekanikEkle, denetle };
+return { SURUM, mekanikEkle, listeEkle, denetle };
 })();
 
 // ===== src/arayuz/zip.mjs
@@ -11772,6 +12043,75 @@ async function zipAdlari(dosya) {
 }
 
 return { sisir, zipAc, zipAdlari };
+})();
+
+// ===== src/liste/liste_oku.mjs
+__m["src/liste/liste_oku.mjs"] = (function () {
+// Parça listesi (BOM) ve dizgi listesi (CPL) okuyucu: CSV, noktalı virgüllü ya da sekmeli metin.
+
+const BASLIK = {
+  ref: /^(designators?|references?|ref(\s*des)?|refs|part\s*ref(erence)?|konum(lar)?|referans(lar)?|parça\s*(adı|adları|no))$/i,
+  adet: /^(qty|quantity|quantity\s*per\s*(pcb|side)|adet|miktar|count)$/i,
+  deger: /^(value|val|comment|designation|değer|deger|açıklama değeri|mpn\/value)$/i,
+  x: /^(mid\s*x|pos\s*x|posx|x|center[-\s]*x|x\s*\((mm|in|mil|inch)\)|center-x\s*\(\w+\))$/i,
+  y: /^(mid\s*y|pos\s*y|posy|y|center[-\s]*y|y\s*\((mm|in|mil|inch)\)|center-y\s*\(\w+\))$/i,
+  yuz: /^(layer|side|yüz|katman|tb)$/i,
+  dnp: /^(dnp|dnf|dni|config|takılmaz)$/i,
+};
+const REF = /^[+A-Za-zÇĞİÖŞÜçğıöşü0-9][\w+./ÇĞİÖŞÜçğıöşü-]*$/, RAKAM = /\d/;
+const EN_COK_BASLIK = 15;
+const EN_AZ_TEMIZ = 0.7;   // satırların bu kadarı yalnız parça adı içermiyorsa ("J8, J9 üstüne") tablo alışveriş ya da not listesidir
+
+/** Tırnaklı alanları da çözen ayraçlı metin okuyucu. */
+function ayracliOku(metin, ayrac) {
+  const satirlar = []; let satir = [], h = '', tirnak = false;
+  for (let i = 0; i < metin.length; i++) {
+    const c = metin[i];
+    if (tirnak) { if (c === '"') { if (metin[i + 1] === '"') { h += '"'; i++; } else tirnak = false; } else h += c; }
+    else if (c === '"' && !h.trim()) { tirnak = true; h = ''; }
+    else if (c === ayrac) { satir.push(h.trim()); h = ''; }
+    else if (c === '\n') { satir.push(h.trim()); satirlar.push(satir); satir = []; h = ''; }
+    else if (c !== '\r') h += c;
+  }
+  if (h || satir.length) { satir.push(h.trim()); satirlar.push(satir); }
+  return satirlar;
+}
+/** "R1-R4, C2 C3" → ['R1','R2','R3','R4','C2','C3'] */
+function refleriAc(m) {
+  const l = [];
+  for (const p of m.replace(/([A-Za-z]+\d+)\s*(?:-|–|\.\.\.?|…)\s*([A-Za-z]*\d+)/g, '$1~$2').split(/[\s,;]+/)) {
+    const a = /^([A-Za-z_]+)(\d+)~([A-Za-z_]*)(\d+)$/.exec(p);
+    if (a && (!a[3] || a[3] === a[1]) && Number(a[4]) >= Number(a[2]) && Number(a[4]) - Number(a[2]) < 500) for (let i = Number(a[2]); i <= Number(a[4]); i++) l.push(a[1] + i);
+    else if (REF.test(p) && RAKAM.test(p)) l.push(p.replace('~', '-'));
+  }
+  return l;
+}
+const sayiYap = (m) => { const v = parseFloat(String(m ?? '').replace(',', '.')); return Number.isFinite(v) ? v : null; };
+
+/**
+ * @returns {{ad: string, tur: 'bom'|'cpl', satirlar: {no: number, refler: string[], adet: number|null, deger: string, x: number|null, y: number|null, yuz: 'ust'|'alt'|null, dnp: boolean}[], inc: boolean} | null} liste değilse null
+ */
+function listeOku(ad, metin) {
+  const m = metin.replace(/^\uFEFF/, ''), bas = m.slice(0, 4000);
+  const ayrac = [';', '\t', ','].map((a) => [a, bas.split(a).length]).sort((p, q) => q[1] - p[1])[0][0];
+  const S = ayracliOku(m, ayrac);
+  for (let i = 0; i < Math.min(EN_COK_BASLIK, S.length); i++) {
+    const sutun = {};
+    for (const [k, d] of Object.entries(BASLIK)) { const j = S[i].findIndex((h) => d.test(h.trim())); if (j >= 0) sutun[k] = j; }
+    if (sutun.ref === undefined || (sutun.adet === undefined && sutun.deger === undefined && sutun.x === undefined)) continue;
+    const inc = /\((in|inch)\)/i.test(S[i][sutun.x] ?? ''), mil = /\(mil\)/i.test(S[i][sutun.x] ?? ''), satirlar = []; let dolu = 0, temiz = 0; const al = (r, k) => (sutun[k] === undefined ? '' : r[sutun[k]] ?? '');
+    const olcek = (h) => { const v = sayiYap(h); return v === null ? null : v * (inc || /in$/i.test(h) ? 25.4 : mil || /mil$/i.test(h) ? 0.0254 : 1); };
+    S.slice(i + 1).forEach((r, n) => {
+      const refler = refleriAc(al(r, 'ref')), ham = al(r, 'ref'); if (ham) { dolu++; if (refler.length && !/\p{L}{3,}(?![\p{L}\d_+.\/-])/u.test(ham)) temiz++; } if (!refler.length) return;
+      const y = al(r, 'yuz').toLowerCase(), d = al(r, 'dnp');
+      satirlar.push({ no: i + n + 2, refler, adet: sayiYap(al(r, 'adet')), deger: al(r, 'deger'), x: olcek(al(r, 'x')), y: olcek(al(r, 'y')), yuz: /^(t|top|f\.cu|üst|ust|toplayer|front)/.test(y) ? 'ust' : /^(b|bottom|bot|b\.cu|alt|bottomlayer|back)/.test(y) ? 'alt' : null, dnp: /^(1|x|yes|true|dnp|dnf|dni|evet)$/i.test(d) || /do not (install|populate|fit)|(^|\W)(dnp|dnf|not mounted|no mount)(\W|$)/i.test(r.join(' ')) || /^(n\.?m\.?|nc|n\/?a|yok)$/i.test(al(r, 'deger')) });
+    });
+    return satirlar.length && temiz >= EN_AZ_TEMIZ * dolu ? { ad, tur: sutun.x !== undefined && sutun.y !== undefined ? 'cpl' : 'bom', satirlar } : null;
+  }
+  return null;
+}
+
+return { ayracliOku, refleriAc, listeOku };
 })();
 
 // ===== src/cevir/kicad_yaz.mjs
@@ -16701,6 +17041,8 @@ return { BASKA_BICIM, kaynakOzelligi, projeleriCevir, bicimOnerisi };
 __m["src/arayuz/yukle.mjs"] = (function () {
 // Seçilen klasördeki dosyalardan denetimle ilgili olanları okur. İlgisiz, çok büyük ya da bozuk bir dosya ötekilerin okunmasını engellemez.
 const { zipAc, zipAdlari } = __m["src/arayuz/zip.mjs"];
+const { dxfOku } = __m["src/mekanik/dxf.mjs"];
+const { listeOku } = __m["src/liste/liste_oku.mjs"];
 const { bicimOnerisi, BASKA_BICIM } = __m["src/cevir/cevir.mjs"];
 
 const KICAD_UZANTI = /\.kicad_(sch|pcb|pro|dru)$/i;
@@ -16708,6 +17050,11 @@ const RESIM_UZANTI = /\.(png|jpe?g|gif|bmp|webp|pdf|svg|heic)$/i;
 const ZIP_UZANTI = /\.zip$/i;
 /** Kutu ve mekanik parçalar. KiCad'in parça modeli klasörleri (….3dshapes) kutu değildir. */
 const UC_BOYUT = /^(?!.*\.3dshapes\/).*\.(stl|ste?p)$/i;
+/** Kesim çizimi ve parça / dizgi listesi: metin dosyaları, kartla karşılaştırılır. */
+const CIZIM = /\.dxf$/i, LISTE = /\.csv$/i;
+/** Proje klasörünün dışında dursa da kartla karşılaştırılmak üzere alınan dosyalar */
+const EK_DOSYA = (a) => UC_BOYUT.test(a) || CIZIM.test(a) || LISTE.test(a);
+const EK_SINIRI = 30e6, EK_ADET = 60;
 const UC_BOYUT_SINIRI = 150e6, UC_BOYUT_ADET = 80;
 /** Uzantısından başka bir tasarım programına ait olduğu belli olan dosyalar (.json, .txt gibi genel uzantılar sayılmaz). */
 const BASKA_TASARIM = /\.(schdoc|pcbdoc|prjpcb|brd|epro2?|eprj2?)$/i;
@@ -16718,8 +17065,10 @@ const PROJE_IZI = /\.(kicad_(sch|pcb)|schdoc|pcbdoc|prjpcb|sch|brd|epro2?|eprj2?
 /** İçinde birbiriyle ilgisiz dosyalar duran klasörler: buradaki dağınık dosyalar tek proje sayılmaz. */
 const KARISIK_KLASOR = /^(İndirilenler|indirilenler|downloads?|desktop|masaüstü|belgeler|documents?)$/i;
 const GEREKSIZ_YOL = /(^|\/)(__MACOSX|\.git|node_modules|[^/]*-backups)\//;
+/** Eski listelerde Türkçe harfler Windows-1254 olabilir. */
+const metneCevir = (b) => { if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b); try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('windows-1254').decode(b); } };
 const mb = (bayt) => `${Math.round(bayt / 1e6)} MB`;
-const zipteIstenen = (a) => (KICAD_UZANTI.test(a) || BASKA_BICIM.test(a) || ZIP_UZANTI.test(a) || UC_BOYUT.test(a)) && !GEREKSIZ_YOL.test(a);
+const zipteIstenen = (a) => (KICAD_UZANTI.test(a) || BASKA_BICIM.test(a) || ZIP_UZANTI.test(a) || EK_DOSYA(a)) && !GEREKSIZ_YOL.test(a);
 const klasoru = (yol) => yol.slice(0, yol.lastIndexOf('/') + 1);
 const altinda = (yol, klasor) => yol.startsWith(klasor);
 
@@ -16755,14 +17104,20 @@ async function projeleriAyir(liste) {
 /**
  * @param {{yol: string, dosya: File}[]} liste
  * @param {{dosyaSiniri?: number, toplamSiniri?: number}} [sinir]
- * @returns {Promise<{dosyalar: Map<string,string>, ham: Map<string,Uint8Array>, ucBoyut: Map<string,Uint8Array>, resim: string[], oneriler: string[], atlanan: string[], baskaTasarim: number}>}
+ * @returns {Promise<{dosyalar: Map<string,string>, ham: Map<string,Uint8Array>, ucBoyut: Map<string,Uint8Array>, cizimler: object[], listeler: object[], resim: string[], oneriler: string[], atlanan: string[], baskaTasarim: number}>}
  *   dosyalar: KiCad dosyaları (metin), ham: başka programların dosyaları (bayt), atlanan: ilgili olduğu hâlde okunamayanlar ve nedeni
  */
 async function dosyalariOku(liste, { dosyaSiniri = DOSYA_SINIRI, toplamSiniri = TOPLAM_SINIRI } = {}) {
-  const r = { dosyalar: new Map(), ham: new Map(), ucBoyut: new Map(), resim: [], oneriler: [], atlanan: [], baskaTasarim: 0 };
+  const r = { dosyalar: new Map(), ham: new Map(), ucBoyut: new Map(), cizimler: [], listeler: [], resim: [], oneriler: [], atlanan: [], baskaTasarim: 0 };
   const coz = new TextDecoder('utf-8');
   let toplam = 0, ucBoyutToplam = 0, ucBoyutAtlanan = 0;
+  const ek = (hedef, ad, bayt, oku) => {
+    if (bayt.length > EK_SINIRI || hedef.length >= EK_ADET) { r.atlanan.push(`"${ad}" atlandı: ${bayt.length > EK_SINIRI ? `çok büyük (${mb(bayt.length)})` : `bu türden en çok ${EK_ADET} dosya alınır`}`); return; }
+    try { const o = oku(ad, metneCevir(bayt)); if (o) hedef.push(o); } catch (e) { r.atlanan.push(`"${ad}" atlandı: ${e.message ?? e}`); }
+  };
   const sakla = (ad, bayt) => {
+    if (CIZIM.test(ad)) { ek(r.cizimler, ad, bayt, dxfOku); return; }
+    if (LISTE.test(ad)) { ek(r.listeler, ad, bayt, listeOku); return; }   // parça adı bulunmayan .csv sessizce geçilir
     if (UC_BOYUT.test(ad)) { ucBoyutToplam += bayt.length; if (ucBoyutToplam > UC_BOYUT_SINIRI || r.ucBoyut.size >= UC_BOYUT_ADET) ucBoyutAtlanan++; else r.ucBoyut.set(ad, bayt); return; }
     if (KICAD_UZANTI.test(ad)) r.dosyalar.set(ad, coz.decode(bayt));
     else if (BASKA_BICIM.test(ad) || ZIP_UZANTI.test(ad)) r.ham.set(ad, bayt);
@@ -16770,18 +17125,21 @@ async function dosyalariOku(liste, { dosyaSiniri = DOSYA_SINIRI, toplamSiniri = 
     const oneri = bicimOnerisi(ad, bayt);
     if (oneri && r.oneriler.length < 4) r.oneriler.push(oneri);
   };
+  const onEk = (ad, derinlik) => (derinlik > 0 || cokArsiv ? `${ad.replace(ZIP_UZANTI, '')}/` : '');   // iki arşivdeki aynı adlı dosyalar birbirini ezmesin
   const arsiviAc = async (ad, bayt, derinlik) => {
     const icerik = await zipAc(bayt.buffer, zipteIstenen);
     if (![...icerik.keys()].some((a) => KICAD_UZANTI.test(a))) r.ham.set(ad, bayt);   // EasyEDA yedeği gibi: arşivin kendisi bir projedir
-    for (const [a, v] of icerik) {
+    for (const [ic, v] of icerik) {
+      const a = onEk(ad, derinlik) + ic;
       if (!ZIP_UZANTI.test(a) || derinlik >= IC_ICE_ARSIV) { sakla(a, v); continue; }
       try { await arsiviAc(`${a.replace(ZIP_UZANTI, '')}.zip`, v, derinlik + 1); } catch (e) { r.atlanan.push(`"${ad}" içindeki "${a}" atlandı: ${e.message ?? e}`); }
     }
   };
+  const cokArsiv = liste.filter((g) => ZIP_UZANTI.test(g.yol || g.dosya.name)).length > 1;
   for (const { yol, dosya } of liste) {
     const ad = yol || dosya.name, zipMi = ZIP_UZANTI.test(ad);
     if (RESIM_UZANTI.test(ad)) { r.resim.push(ad); continue; }
-    if (!zipMi && !KICAD_UZANTI.test(ad) && !BASKA_BICIM.test(ad) && !UC_BOYUT.test(ad) && !bicimOnerisi(ad)) continue;
+    if (!zipMi && !KICAD_UZANTI.test(ad) && !BASKA_BICIM.test(ad) && !EK_DOSYA(ad) && !bicimOnerisi(ad)) continue;
     try {
       // Arşivin önce yalnız dizinine bakılır; içinde proje dosyası yoksa bütünü belleğe alınmaz.
       if (zipMi && !(await zipAdlari(dosya)).some(zipteIstenen)) continue;
@@ -16797,7 +17155,65 @@ async function dosyalariOku(liste, { dosyaSiniri = DOSYA_SINIRI, toplamSiniri = 
   return r;
 }
 
-return { UC_BOYUT, projeleriAyir, dosyalariOku };
+return { UC_BOYUT, EK_DOSYA, projeleriAyir, dosyalariOku };
+})();
+
+// ===== src/arayuz/paket.mjs
+__m["src/arayuz/paket.mjs"] = (function () {
+// Bir paketteki bütün kartların tek seferde denetlenmesi: aday bulma, liste paylaştırma ve özet satırları.
+const { kartiniBul } = __m["src/proje.mjs"];
+const { kartOku } = __m["src/kart_oku.mjs"];
+const { listeninKarti } = __m["src/liste/kurallar_liste.mjs"];
+
+const PAKET_SINIRI = 12;   // kendiliğinden denetlenen en çok kart; ötekiler listeden seçilir
+/** Üzerinde parça ya da kenar çizgisi bulunan kart; boş şablon dosyası kart sayılmaz. */
+const CIZILMIS = /\((footprint|module|gr_(line|arc|rect|poly|circle|curve))\s/;
+const taban = (y) => y.replace(/\.kicad_(pro|sch|pcb)$/i, '');
+
+/**
+ * Yüklenen KiCad dosyalarındaki ayrı kartlar: şeması ya da kartı bulunan her proje.
+ * Şeması ve kartı olmayan proje dosyaları (şablon) alınmaz.
+ * @param {Map<string,string>} dosyalar
+ * @returns {{ad: string, kok: string, kartYolu: string|null}[]} tek aday varsa boş: proje kendiliğinden bulunur
+ */
+function kicadAdaylari(dosyalar) {
+  const m = new Map();
+  for (const y of dosyalar.keys()) { const e = /\.kicad_(pro|sch|pcb)$/i.exec(y); if (e) { const t = taban(y); m.set(t, { ...(m.get(t) ?? {}), [e[1].toLowerCase()]: y }); } }
+  const yollar = [...dosyalar.keys()], adaylar = [], alinan = new Set();
+  for (const [t, d] of m) if (d.sch && (d.pro || d.pcb)) { const k = kartiniBul(yollar, t); if (k) alinan.add(k); adaylar.push({ ad: t.split('/').pop(), kok: `${t}.kicad_sch`, kartYolu: k }); }
+  for (const [t, d] of m) if (d.pcb && !d.sch && !alinan.has(d.pcb) && CIZILMIS.test(dosyalar.get(d.pcb))) adaylar.push({ ad: t.split('/').pop(), kok: `${t}.kicad_sch`, kartYolu: d.pcb });
+  const sira = (a) => (a.kartYolu && dosyalar.has(a.kok) ? 0 : 1);   // şeması ve kartı olan önce açılır
+  adaylar.sort((a, b) => sira(a) - sira(b) || a.kok.split('/').length - b.kok.split('/').length || a.kok.localeCompare(b.kok, 'tr'));
+  return adaylar.length > 1 ? adaylar : [];
+}
+
+/**
+ * Her listeyi en çok uyan karta verir.
+ * @param {object[]} listeler listeOku() çıktıları
+ * @param {({yol: string, metin: string}|null)[]} kartlar her adayın kart dosyası ya da null
+ * @returns {{paylar: object[][], sahipsiz: object[]}}
+ */
+function listeleriPaylastir(listeler, kartlar) {
+  const paylar = kartlar.map(() => []), sahipsiz = [];
+  if (!listeler.length) return { paylar, sahipsiz };
+  const ozet = kartlar.map((k) => { if (!k?.metin) return null; try { return { dosyaAdi: k.yol, kiliflar: kartOku(k.metin, k.yol).kiliflar.map((f) => ({ ref: f.ref })) }; } catch { return null; } });
+  for (const l of listeler) { const i = listeninKarti(l, ozet); if (i < 0) sahipsiz.push(l); else paylar[i].push(l); }
+  return { paylar, sahipsiz };
+}
+/** Paket tablosunun satırı */
+const paketSatiri = (o) => ({ hata: o.hata, kesinHata: o.kesinHata, uyari: o.uyari, oneri: o.oneri, eksik: o.eksik, kart: o.kartVar, sema: !!o.sema });
+/** @param {{ozet: object|null, sorun: string|null}[]} satirlar */
+function paketKarari(satirlar) {
+  const n = satirlar.length, hatali = satirlar.filter((s) => s.ozet?.hata).length, uyarili = satirlar.filter((s) => s.ozet && !s.ozet.hata && s.ozet.uyari).length, bozuk = satirlar.filter((s) => s.sorun).length, bakilmadi = satirlar.filter((s) => !s.ozet && !s.sorun).length;
+  const p = [];
+  if (hatali) p.push(`${hatali} kartta hata`);
+  if (uyarili) p.push(`${uyarili} kartta yalnız uyarı`);
+  if (bozuk) p.push(`${bozuk} kart açılamadı`);
+  if (bakilmadi) p.push(`${bakilmadi} karta bakılmadı`);
+  return `Pakette ${n} kart var: ${p.length ? p.join(', ') + '.' : 'hiçbirinde hata ya da uyarı çıkmadı.'}`;
+}
+
+return { PAKET_SINIRI, kicadAdaylari, listeleriPaylastir, paketSatiri, paketKarari };
 })();
 
 // ===== src/mekanik/step.mjs
@@ -16915,7 +17331,7 @@ __m["src/arayuz/rapor.mjs"] = (function () {
 // Düz metin denetim raporu: kopyalanabilir, yazdırılabilir, başka birine iletilebilir.
 const { DUZEY_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
 
-const GRUP_ADI = { elektrik: 'Şema çizimi', tasarim: 'Devre bilgisi', kart: 'Kart', uyum: 'Şema ile kart uyumu', mekanik: 'Kart ve kutu' };
+const GRUP_ADI = { elektrik: 'Şema çizimi', tasarim: 'Devre bilgisi', kart: 'Kart', uyum: 'Şema ile kart uyumu', mekanik: 'Kart ve kutu', liste: 'Parça listesi' };
 /** Bulgunun güven düzeyinin neye dayandığı. */
 function guvenAciklamasi(b) {
   if (b.guven === 'kesin') {
@@ -16937,6 +17353,9 @@ const guvenEtiketi = (b) => { const g = guvenDerecesi(b); return g.sorun === 'ke
 const nedenBasligi = (b) => (b.duzey === 'hata' ? 'Neden hata' : 'Sorun ne');
 /** Listede ve raporda aynı başlık altında toplanan bulguların anahtarı. */
 const obekAnahtari = (b) => `${b.kod}|${b.duzey}|${b.guven}|${b.baslik}`;
+
+/** Künyede kutu ve çizim dosyalarının sayısı */
+const kutuMetni = (o) => [o.ucBoyut ? `${o.ucBoyut} dosya` : '', o.cizim ? `${o.cizim} kesim çizimi` : ''].filter(Boolean).join(', ') || 'yok';
 
 /** Bulgunun yerini okunur metne çevirir. */
 function yerMetni(b) {
@@ -16962,23 +17381,28 @@ const GUVENCE_NOTU = 'Bu denetim devrenin çalışacağının güvencesi değild
 
 /**
  * @param {object} sonuc denetle() çıktısı
- * @param {{tarih?: string, kuralBasinaEnCok?: number}} [secenek]
+ * @param {{paket?: {karar: string, satirlar: object[]}, tarih?: string, kuralBasinaEnCok?: number}} [secenek]
  */
 function metinRapor(sonuc, secenek = {}) {
   const enCok = secenek.kuralBasinaEnCok ?? 25;
   const o = sonuc.ozet, s = [];
-  const cizgi = '='.repeat(72);
+  const cizgi = '='.repeat(72), ucBoyutMetni = kutuMetni(o);
   s.push(cizgi, 'DEVRE DENETİM RAPORU', cizgi);
   s.push(`Proje      : ${o.ad || '(adsız)'}`);
   if (secenek.tarih) s.push(`Tarih      : ${secenek.tarih}`);
   s.push(`Şema       : ${o.sema ?? 'yok'}${o.sema ? ` (${o.sayfa} sayfa, ${o.parca} parça, ${o.hat} hat, ${o.bacak} bacak)` : ''}`);
   s.push(`Kart       : ${o.kartVar ? o.kart : 'yok (yalnızca şema denetlendi)'}`);
-  s.push(`3B kutu    : ${o.ucBoyut ? `${o.ucBoyut} dosya` : 'yok'}`);
+  s.push(`3B kutu    : ${ucBoyutMetni}`);
   if (sonuc.kaynak) s.push(`Kaynak     : ${sonuc.kaynak.ad} (denetim için çevrildi)`);
   s.push(`Program    : Devre Denetim ${sonuc.surum}`);
   s.push('', `SONUÇ: ${karar(o).metin}`);
   s.push(`${o.hata} hata (${o.kesinHata} kesin), ${o.uyari} uyarı, ${o.oneri} öneri.`);
   s.push(GUVENCE_NOTU, '');
+  if (secenek.paket) {
+    s.push('PAKETTEKİ BÜTÜN KARTLAR', secenek.paket.karar, 'Kart | Hata | Uyarı | Öneri');
+    for (const p of secenek.paket.satirlar) s.push(p.ozet ? `${p.ad} | ${p.ozet.hata} | ${p.ozet.uyari} | ${p.ozet.oneri}` : `${p.ad} | ${p.sorun ? `açılamadı: ${p.sorun}` : 'bakılmadı'}`);
+    s.push(`Aşağıdaki ayrıntılar yalnız "${o.ad}" kartına aittir.`, '');
+  }
   if (sonuc.eksikler?.length) s.push('DENETİMİ EKSİK BIRAKAN DURUMLAR:', ...sonuc.eksikler.map((e) => '- ' + e), '');
   const obekler = new Map();
   for (const b of sonuc.bulgular) { const k = obekAnahtari(b), l = obekler.get(k); if (l) l.push(b); else obekler.set(k, [b]); }
@@ -17012,7 +17436,7 @@ function metinRapor(sonuc, secenek = {}) {
   return s.join('\n') + '\n';
 }
 
-return { GRUP_ADI, guvenAciklamasi, guvenDerecesi, guvenSatiri, guvenEtiketi, nedenBasligi, obekAnahtari, yerMetni, karar, GUVENCE_NOTU, metinRapor };
+return { GRUP_ADI, guvenAciklamasi, guvenDerecesi, guvenSatiri, guvenEtiketi, nedenBasligi, obekAnahtari, kutuMetni, yerMetni, karar, GUVENCE_NOTU, metinRapor };
 })();
 
 // ===== src/arayuz/cizim.mjs
@@ -17452,12 +17876,13 @@ return { kabukVar, KabukDosyasi, kabuktanKlasor, kabukKaydi, kabuktaKopyala, kab
 __m["src/arayuz/ana.mjs"] = (function () {
 // Arayüz: proje yükleme, denetim, bulgu listesi, ayrıntı, çizim ve rapor.
 const { kitaplikAc } = __m["src/kitaplik.mjs"];
-const { denetle, mekanikEkle, SURUM } = __m["src/denetle.mjs"];
+const { denetle, mekanikEkle, listeEkle, SURUM } = __m["src/denetle.mjs"];
 const { DUZEY_ADI, sayfaAdi } = __m["src/bulgu.mjs"];
 const { IB_MM } = __m["src/sema_oku.mjs"];
-const { dosyalariOku, projeleriAyir, UC_BOYUT } = __m["src/arayuz/yukle.mjs"];
+const { dosyalariOku, projeleriAyir, EK_DOSYA } = __m["src/arayuz/yukle.mjs"];
+const { kicadAdaylari, listeleriPaylastir, paketSatiri, paketKarari, PAKET_SINIRI } = __m["src/arayuz/paket.mjs"];
 const { parcalariOku, lisansMetni } = __m["src/arayuz/ucboyut.mjs"];
-const { metinRapor, karar, yerMetni, obekAnahtari, guvenAciklamasi, guvenSatiri, guvenEtiketi, nedenBasligi, GRUP_ADI, GUVENCE_NOTU } = __m["src/arayuz/rapor.mjs"];
+const { metinRapor, karar, yerMetni, kutuMetni, obekAnahtari, guvenAciklamasi, guvenSatiri, guvenEtiketi, nedenBasligi, GRUP_ADI, GUVENCE_NOTU } = __m["src/arayuz/rapor.mjs"];
 const { Cizim, semaSahnesi, kartSahnesi } = __m["src/arayuz/cizim.mjs"];
 const { kabukVar, kabuktanKlasor, kabukKaydi, kabuktaKopyala, kabuktaYazdir, kabugaBaglan, kabugaHazir, guncellemeyiDenetle, yeniSurumeGec, yeniUygulamayiIndir } = __m["src/arayuz/kabuk.mjs"];
 const { projeleriCevir } = __m["src/cevir/cevir.mjs"];
@@ -17480,8 +17905,8 @@ const gomulu = (() => { try { return window.self !== window.top; } catch { retur
 
 const durum = {
   dosyalar: null,      // Map<yol, metin>
-  uc: null,            // projedeki 3B dosyalar: { dosyalar: Map<yol, bayt>, okunan }
-  ceviri: null,        // başka programdan çevrilen projeler: { projeler, no }
+  uc: null,            // projedeki 3B dosyalar: { dosyalar: Map<yol, bayt>, okunan, cizimler }
+  paket: null,         // seçilenlerdeki kartlar: { adaylar: [{ ad, dosyalar, kok, kaynak, listeler, ozet, sorun }], no, sahipsiz }
   sonuc: null,
   ornekMi: false,
   kok: null,
@@ -17543,16 +17968,17 @@ async function secilenleriAc(liste) {
   if (projeler.length < 2) {
     // Kutu dosyaları çoğu kez kart klasörünün yanındadır: tek proje varsa seçilenlerin tamamındaki 3B dosyalar alınır.
     const l = projeler[0]?.liste ?? liste;
-    await listeyiAc(projeler[0] ? [...l, ...liste.filter((g) => UC_BOYUT.test(g.yol) && !l.includes(g))] : l);
+    await listeyiAc(projeler[0] ? [...l, ...liste.filter((g) => EK_DOSYA(g.yol) && !l.includes(g))] : l);
     return;
   }
   $('secim-baslik').textContent = `${projeler.length} proje bulundu. Hangisi denetlensin?`;
-  $('secim-not').textContent = 'Seçtiğiniz yerde birden çok proje var. Yalnızca dokunduğunuz proje açılır.';
-  $('secim-liste').replaceChildren(...projeler.map((p) => el('li', {}, el('button', { type: 'button', class: 'dugme', onclick: async (e) => {
+  $('secim-not').textContent = 'Seçtiğiniz yerde birden çok proje var. Birini ya da hepsini seçebilirsiniz.';
+  const birlikte = projeler.length <= PAKET_SINIRI ? [{ ad: 'Hepsini birlikte denetle', hepsi: true, liste: [...new Set([...projeler.flatMap((p) => p.liste), ...liste.filter((g) => EK_DOSYA(g.yol))])] }] : [];
+  $('secim-liste').replaceChildren(...[...birlikte, ...projeler].map((p) => el('li', {}, el('button', { type: 'button', class: 'dugme', onclick: async (e) => {
     for (const d of $('secim-liste').querySelectorAll('button')) d.removeAttribute('aria-current');
     e.currentTarget.setAttribute('aria-current', 'true');
     if (await listeyiAc(p.liste)) $('antet-proje').scrollIntoView({ block: 'center' });
-  } }, p.ad, el('small', {}, `${p.arsivMi ? 'Sıkıştırılmış proje' : 'Klasör ya da dosya'}${p.yer ? `, ${p.yer}` : ''}${p.tarih ? `, ${new Date(p.tarih).toLocaleDateString('tr-TR')}` : ''}`)))));
+  } }, p.ad, el('small', {}, p.hepsi ? 'Bütün kartlar denetlenir, sonuçları tek listede gösterilir' : `${p.arsivMi ? 'Sıkıştırılmış proje' : 'Klasör ya da dosya'}${p.yer ? `, ${p.yer}` : ''}${p.tarih ? `, ${new Date(p.tarih).toLocaleDateString('tr-TR')}` : ''}`)))));
   $('secim').hidden = false;
   $('secim').scrollIntoView({ block: 'start' });
   $('secim-baslik').focus({ preventScroll: true });
@@ -17562,12 +17988,12 @@ async function listeyiAc(liste) {
   perde('Dosyalar okunuyor…');
   await bekle(20);
   try {
-    const { dosyalar, ham, ucBoyut, resim, oneriler, atlanan, baskaTasarim } = await dosyalariOku(liste);
+    const { dosyalar, ham, ucBoyut, cizimler, listeler, resim, oneriler, atlanan, baskaTasarim } = await dosyalariOku(liste);
     const resimNotu = resim.length ? [`${resim.length} resim dosyası atlandı. Resimde bağlantılar güvenilir biçimde okunamadığı için yalnızca proje dosyaları denetlenir; elinizde devrenin proje dosyası varsa onu seçin.`] : [];
-    durum.uc = { dosyalar: ucBoyut, okunan: null };
+    durum.uc = { dosyalar: ucBoyut, okunan: null, cizimler };
     if ([...dosyalar.keys()].some((a) => /\.kicad_(sch|pcb)$/i.test(a))) {
-      durum.ceviri = null;
-      await projeAc(dosyalar, { ornek: false });
+      const adaylar = kicadAdaylari(dosyalar);
+      await paketAc(adaylar.length ? adaylar.map((a) => ({ ...a, dosyalar })) : [{ ad: '', dosyalar, kok: null, kartYolu: [...dosyalar.keys()].find((a) => /\.kicad_pcb$/i.test(a)) ?? null }], listeler);
       const notlar = [...atlanan, ...(baskaTasarim ? ['Seçilenlerde başka programın tasarım dosyaları da var; KiCad projesi denetlendi. Ötekini denetlemek için yalnız onun klasörünü seçin.'] : []), ...resimNotu];
       if (notlar.length) ileti('Proje denetlendi; bazı dosyalar denetime katılmadı.', 'bilgi', notlar);
       return true;
@@ -17579,14 +18005,13 @@ async function listeyiAc(liste) {
       const c = await projeleriCevir(ham);
       hatalar = c.hatalar;
       if (c.projeler.length) {
-        durum.ceviri = { projeler: c.projeler };
-        await ceviriAc(0);
+        await paketAc(c.projeler.map((p) => ({ ad: p.ad, dosyalar: p.dosyalar, kok: p.kok, kartYolu: [...p.dosyalar.keys()].find((a) => /\.kicad_pcb$/i.test(a)) ?? null, kaynak: { ...p.kaynak, uyarilar: p.uyarilar } })), listeler);
         if (hatalar.length || atlanan.length || resimNotu.length) ileti('Proje denetlendi; bazı dosyalar denetime katılmadı.', 'bilgi', [...hatalar, ...atlanan, ...resimNotu]);
         return true;
       }
     }
     perde('');
-    if (ucBoyut.size) atlanan.push('Yalnız 3B dosya seçildi. Kutu, kartla karşılaştırılarak denetlenir; kart dosyasını da birlikte seçin ya da bütün proje klasörünü açın.');
+    if (ucBoyut.size || cizimler.length || listeler.length) atlanan.push('Yalnız kutu, çizim ya da liste dosyası seçildi. Bunlar kartla karşılaştırılarak denetlenir; kart dosyasını da birlikte seçin ya da bütün proje klasörünü açın.');
     const yalnizResim = resim.length > 0 && !hatalar.length && !oneriler.length && !atlanan.length;
     ileti(yalnizResim ? 'Resimden denetim yapılamıyor: bağlantılar resimde güvenilir biçimde okunamaz. Devrenin proje dosyasını seçin.' : 'Seçilenler arasında denetlenebilecek proje bulunamadı.', 'hata', [...(durum.ornekMi ? ['Aşağıda görünen sonuç programın kendi örnek projesine aittir, seçtiğiniz dosyalara değil.'] : []), ...hatalar, ...atlanan, ...oneriler,
       'Okunan dosyalar: KiCad (.kicad_sch, .kicad_pcb, .kicad_pro, .kicad_dru), Altium (.SchDoc, .PcbDoc, .PrjPcb), Eagle / Fusion (.sch, .brd), EasyEDA (.json, .epro), IPC-2581 (.xml, .cvg) ve bağlantı listesi (.net, .asc …).', ...(yalnizResim ? [] : resimNotu)]);
@@ -17599,33 +18024,55 @@ async function listeyiAc(liste) {
 }
 
 // ------------------------------------------------------------------ denetim
-/** Başka programdan çevrilmiş projelerden birini açar. */
-async function ceviriAc(no) {
-  const p = durum.ceviri.projeler[no];
-  durum.ceviri.no = no;
-  await projeAc(p.dosyalar, { kok: p.kok, kaynak: { ...p.kaynak, uyarilar: p.uyarilar } });
+/** Seçilenlerdeki bütün kartları sırayla denetler, sonra ilkini açar. Ötekiler tablodan açılır. */
+async function paketAc(adaylar, listeler) {
+  perde('Kartlar ve listeler eşleştiriliyor…');
+  await bekle(20);
+  const { paylar, sahipsiz } = listeleriPaylastir(listeler, adaylar.map((a) => (a.kartYolu ? { yol: a.kartYolu, metin: a.dosyalar.get(a.kartYolu) } : null)));
+  adaylar.forEach((a, i) => { a.listeler = paylar[i]; a.ozet = null; a.sorun = null; });
+  durum.paket = { adaylar, no: 0, sahipsiz: sahipsiz.map((l) => l.ad.split('/').pop()) };
+  for (let i = 1; i < Math.min(adaylar.length, PAKET_SINIRI); i++) {
+    const a = adaylar[i], on = `Kart ${i + 1} / ${adaylar.length} denetleniyor: ${a.ad}`;
+    perde(on); await bekle(20);
+    try { a.ozet = paketSatiri((await kartDenetle(a, durum.uc, (m) => perde(`${on}. ${m}`))).ozet); } catch (e) { a.sorun = String(e.message ?? e); }
+  }
+  await paketKartiAc(0);
+  const acilan = adaylar[0].sorun ? adaylar.findIndex((a) => a.ozet) : 0;
+  if (acilan > 0) await paketKartiAc(acilan);
+}
+async function paketKartiAc(no) {
+  const a = durum.paket.adaylar[no]; durum.paket.no = no;
+  await projeAc(a.dosyalar, { kok: a.kok, kaynak: a.kaynak ?? null, aday: a });
 }
 /** Sayfaya gömülü KiCad kitaplığı ilk denetimde bir kez açılır; açılamazsa denetim onsuz sürer ve bu, sonuçta yazılır. */
 let kitaplikSozu = null;
 const kitapligiAl = () => (kitaplikSozu ??= kitaplikAc($('kicad-kitapligi').textContent).then((k) => { $('kicad-kitapligi').textContent = ''; return { kitaplik: k, sorun: null }; }, (e) => ({ kitaplik: null, sorun: String(e.message ?? e) })));
-/** Kart ile kutu: 3B dosyalar varsa okunur (bir kez) ve kartla karşılaştırılır. */
-async function ucBoyutDenetle(sonuc, uc) {
-  if (uc?.dosyalar.size && !uc.okunan) uc.okunan = await parcalariOku(uc.dosyalar, async (m) => { perde(m); await bekle(10); });
-  const { parcalar = [], sorunlar = [], cakisma = null } = uc?.okunan ?? {};
-  if (parcalar.length) { perde('Kart kutuya oturtuluyor…'); await bekle(20); }
-  mekanikEkle(sonuc, parcalar, { cakisma });
+/** Kart ile kutu ve kesim çizimleri: 3B dosyalar varsa okunur (bir kez) ve kartla karşılaştırılır. */
+async function ucBoyutDenetle(sonuc, uc, bildir) {
+  if (uc?.dosyalar.size && !uc.okunan) uc.okunan = await parcalariOku(uc.dosyalar, async (m) => { bildir(m); await bekle(10); });
+  const { parcalar = [], sorunlar = [], cakisma = null } = uc?.okunan ?? {}, cizimler = uc?.cizimler ?? [];
+  if (parcalar.length || cizimler.length) { bildir('Kart kutuya oturtuluyor…'); await bekle(20); }
+  mekanikEkle(sonuc, parcalar, { cakisma, cizimler });
   sonuc.denetlenemeyen.push(...sorunlar);
 }
-async function projeAc(dosyalar, { ornek = false, kok = null, secili = -1, basaDon = true, kaynak = null } = {}) {
+/** Tek kartın bütün denetimi. @param {{dosyalar: Map, kok?: string|null, kaynak?: object|null, listeler?: object[]}} a */
+async function kartDenetle(a, uc, bildir = perde) {
+  const { kitaplik, sorun } = await kitapligiAl(), sonuc = await denetle(a.dosyalar, { kok: a.kok ?? undefined, kaynak: a.kaynak ?? null, kitaplik });
+  if (sonuc.kart) { await ucBoyutDenetle(sonuc, uc, bildir); listeEkle(sonuc, a.listeler ?? []); }
+  if (sorun) sonuc.denetlenemeyen.push(`KiCad kitaplığı açılamadı (${sorun}); bacak sıraları yalnızca üretici belgesi bulunan parçalarda karşılaştırıldı.`);
+  return sonuc;
+}
+async function projeAc(dosyalar, { ornek = false, kok = null, secili = -1, basaDon = true, kaynak = null, aday = null } = {}) {
   perde('Denetleniyor…');
   await bekle(30);
   let sonuc;
   try {
-    const { kitaplik, sorun } = await kitapligiAl();
-    sonuc = await denetle(dosyalar, { kok: kok ?? undefined, kaynak, kitaplik });
-    if (sonuc.kart) await ucBoyutDenetle(sonuc, ornek ? null : durum.uc);
-    if (sorun) sonuc.denetlenemeyen.push(`KiCad kitaplığı açılamadı (${sorun}); bacak sıraları yalnızca üretici belgesi bulunan parçalarda karşılaştırıldı.`);
+    sonuc = await kartDenetle({ dosyalar, kok, kaynak, listeler: aday?.listeler }, ornek ? null : durum.uc);
+    if (aday) { aday.ozet = paketSatiri(sonuc.ozet); aday.sorun = null; }
+    if (aday && durum.paket.adaylar.length > 1) sonuc.proje.uyarilar = sonuc.proje.uyarilar.filter((u) => u.kod !== 'COK_PROJE');
+    if (aday && durum.paket.sahipsiz.length) sonuc.denetlenemeyen.push(`Hiçbir karta uymayan liste: ${durum.paket.sahipsiz.join(', ')}. Panele, başka bir sürüme ya da başka bir karta ait olabilir.`);
   } catch (e) {
+    if (aday) { aday.sorun = String(e.message ?? e); if (durum.sonuc) paketCiz(); }
     perde('');
     ileti('Proje denetlenemedi.', 'hata', [String(e.message ?? e), `Dosya bozuk olabilir ya da desteklenmeyen bir sürümle kaydedilmiş olabilir. Projeyi ${kaynak ? 'kendi programında' : 'güncel KiCad ile'} açıp yeniden kaydetmeyi deneyin.`]);
     return;
@@ -17641,7 +18088,7 @@ async function projeAc(dosyalar, { ornek = false, kok = null, secili = -1, basaD
   if (basaDon) window.scrollTo(0, 0);
 }
 const ornekDosyalari = () => new Map(Object.entries(JSON.parse($('ornek-proje').textContent)));
-const ornekAc = () => { $('secim').hidden = true; durum.ceviri = null; return projeAc(ornekDosyalari(), { ornek: true }); };
+const ornekAc = () => { $('secim').hidden = true; durum.paket = null; return projeAc(ornekDosyalari(), { ornek: true }); };
 
 // ------------------------------------------------------------------ özet (antet)
 function ozetCiz() {
@@ -17653,23 +18100,16 @@ function ozetCiz() {
   $('antet-parca').textContent = o.sema ? String(o.parca) : '–';
   $('antet-hat').textContent = o.sema ? String(o.hat) : '–';
   $('antet-kart').textContent = o.kartVar ? 'var' : 'yok';
-  $('antet-kutu').textContent = o.ucBoyut ? `${o.ucBoyut} dosya` : 'yok';
+  $('antet-kutu').textContent = kutuMetni(o);
   $('antet-sema').textContent = o.sema ? 'var' : 'yok';
   const k = karar(o);
   const kutu = $('karar'); kutu.dataset.duzey = k.duzey;
   $('karar-metin').textContent = k.metin;
   $('guvence').textContent = GUVENCE_NOTU;
   for (const d of ['hata', 'uyari', 'oneri']) $('say-' + d).textContent = String(o[d]);
-  // Birden çok proje içeren klasör: seçim kutusu
-  const adaylar = sonuc.proje.adaylar.pro.filter((p) => sonuc.proje.dosyalar.has(p.replace(/\.kicad_pro$/i, '.kicad_sch')));
-  const sec = $('proje-sec'), sarici = $('proje-sec-sarici');
-  const cevrilen = durum.ceviri?.projeler ?? [];
-  sarici.hidden = Math.max(adaylar.length, cevrilen.length) < 2;
-  if (cevrilen.length >= 2) {
-    sec.replaceChildren(...cevrilen.map((p, i) => el('option', { value: String(i), selected: i === durum.ceviri.no }, `${p.ad} (${p.semaVar && p.kartVar ? 'şema ve kart' : p.semaVar ? 'yalnız şema' : 'yalnız kart'})`)));
-  } else if (adaylar.length >= 2) {
-    sec.replaceChildren(...adaylar.map((p) => el('option', { value: p.replace(/\.kicad_pro$/i, '.kicad_sch'), selected: p === sonuc.proje.proYolu }, p.replace(/\.kicad_pro$/i, ''))));
-  }
+  const adaylar = durum.paket?.adaylar ?? [], sec = $('proje-sec');
+  $('proje-sec-sarici').hidden = adaylar.length < 2;
+  if (adaylar.length >= 2) sec.replaceChildren(...adaylar.map((a, i) => el('option', { value: String(i), selected: i === durum.paket.no }, ayirtEdenAd(a, adaylar))));
   const eksik = [];
   if (!o.sema) eksik.push('Şema dosyası yok: yalnızca kart denetlendi; şema ile kart karşılaştırılamadı.');
   if (!o.kartVar) eksik.push('Kart dosyası yok: yalnızca şema denetlendi.');
@@ -17677,6 +18117,20 @@ function ozetCiz() {
   const gosterilen = sonuc.eksikler.slice(0, 6);
   if (sonuc.eksikler.length > 6) gosterilen.push(`… ve ${sonuc.eksikler.length - 6} benzer durum daha (aşağıda "Denetlenemeyenler" bölümünde).`);
   $('antet-eksik').replaceChildren(...gosterilen.map((t) => el('p', { class: 'eksik-uyari' }, t)), ...eksik.map((t) => el('p', {}, t)));
+}
+
+// ------------------------------------------------------------------ paketteki kartlar
+/** Aynı adlı kartlar klasörüyle birlikte yazılır. */
+const ayirtEdenAd = (a, adaylar) => (a.kok && adaylar.filter((b) => b.ad === a.ad).length > 1 ? a.kok.replace(/\.kicad_sch$/i, '') : a.ad);
+const paketOzeti = () => { const a = durum.paket?.adaylar ?? []; return a.length > 1 ? { karar: paketKarari(a), satirlar: a.map((x) => ({ ad: ayirtEdenAd(x, a), ozet: x.ozet, sorun: x.sorun })) } : null; };
+function paketCiz() {
+  const p = paketOzeti(); $('paket').hidden = !p;
+  if (!p) return;
+  $('paket-karar').textContent = p.karar;
+  const sayi = (n, d) => el('td', { class: n ? `sayi ${d}` : 'sayi' }, String(n));
+  $('paket-satirlar').replaceChildren(...p.satirlar.map((x, i) => el('tr', { 'aria-current': i === durum.paket.no ? 'true' : null },
+    el('th', { scope: 'row' }, el('button', { type: 'button', class: 'baglanti', title: 'Bu kartın bulgularını aç', onclick: () => paketKartiAc(i) }, x.ad), i === durum.paket.no ? ' (açık)' : ''),
+    ...(x.ozet ? [sayi(x.ozet.hata, 'hatali'), sayi(x.ozet.uyari, 'uyarili'), sayi(x.ozet.oneri, '')] : [el('td', { colspan: '3' }, x.sorun ? `Açılamadı: ${x.sorun}` : 'Bakılmadı; açmak için adına dokunun.')]))));
 }
 
 // ------------------------------------------------------------------ bulgu listesi
@@ -17832,7 +18286,7 @@ function tabloCiz(t) {
 }
 /** Yazdırma (ve tarayıcının "PDF olarak kaydet" seçeneği) için biçimli rapor. */
 function yazdirCiz() {
-  const s = durum.sonuc, o = s.ozet, enCok = 60;
+  const s = durum.sonuc, o = s.ozet, enCok = 60, paket = paketOzeti();
   const obekler = new Map();
   for (const b of s.bulgular) { const k = obekAnahtari(b), l = obekler.get(k); if (l) l.push(b); else obekler.set(k, [b]); }
   const satir = (ad, deger) => el('tr', {}, el('th', { scope: 'row' }, ad), el('td', {}, deger));
@@ -17844,6 +18298,7 @@ function yazdirCiz() {
       satir('Kart', o.kartVar ? o.kart : 'yok, yalnızca şema denetlendi'), s.kaynak ? satir('Kaynak program', s.kaynak.ad) : null, satir('Program', `Devre Denetim ${s.surum}`))),
     el('p', { class: 'y-karar' }, karar(o).metin),
     el('p', {}, `${o.hata} hata (${o.kesinHata} kesin), ${o.uyari} uyarı, ${o.oneri} öneri. ${GUVENCE_NOTU}`),
+    paket ? el('section', { class: 'y-obek' }, el('h2', {}, 'Paketteki bütün kartlar'), el('p', {}, paket.karar), el('table', { class: 'y-tablo' }, el('thead', {}, el('tr', {}, ...['Kart', 'Hata', 'Uyarı', 'Öneri'].map((t) => el('th', { scope: 'col' }, t)))), el('tbody', {}, ...paket.satirlar.map((x) => el('tr', {}, el('td', {}, x.ad), ...(x.ozet ? [x.ozet.hata, x.ozet.uyari, x.ozet.oneri].map((n) => el('td', {}, String(n))) : [el('td', { colspan: '3' }, x.sorun ? 'açılamadı' : 'bakılmadı')]))))), el('p', { class: 'y-not' }, `Aşağıdaki ayrıntılar yalnız "${o.ad}" kartına aittir.`)) : null,
     s.eksikler.length ? el('ul', {}, ...s.eksikler.map((t) => el('li', {}, t))) : null,
   ];
   let no = 0;
@@ -17863,7 +18318,7 @@ function yazdirCiz() {
   parcalar.push(liste('Denetlenemeyenler', s.denetlenemeyen, 'Yok.'), liste('Neye bakıldı, neye bakılmadı', s.kapsam, ''));
   $('yazdir').replaceChildren(...parcalar.filter(Boolean));
 }
-const raporMetni = () => metinRapor(durum.sonuc, { tarih: new Date().toLocaleDateString('tr-TR') });
+const raporMetni = () => metinRapor(durum.sonuc, { paket: paketOzeti(), tarih: new Date().toLocaleDateString('tr-TR') });
 const raporAdi = () => `${(durum.sonuc.ozet.ad || 'proje').replace(/[^\p{L}\p{N}._-]+/gu, '_')}_denetim_raporu.txt`;
 function raporDurumu(metin) { $('rapor-durum').textContent = metin; }
 async function raporKopyala() {
@@ -17900,7 +18355,7 @@ function dugmeleriGuncelle() {
 }
 
 function hepsiniCiz() {
-  ozetCiz(); listeCiz(); gorunumSecenekleri(); eklerCiz(); yazdirCiz();
+  ozetCiz(); paketCiz(); listeCiz(); gorunumSecenekleri(); eklerCiz(); yazdirCiz();
 }
 
 // ------------------------------------------------------------------ başlangıç
@@ -17918,7 +18373,7 @@ function olaylariBagla() {
   $('klasor-sec').addEventListener('click', async () => { if (kabukVar()) secilenleriAc(await kabuktanKlasor()); else $('klasor-girdi').click(); });
   $('dosya-sec').addEventListener('click', () => $('dosya-girdi').click());
   $('ornek-ac').addEventListener('click', () => ornekAc());
-  $('proje-sec').addEventListener('change', (e) => (durum.ceviri ? ceviriAc(Number(e.target.value)) : projeAc(durum.dosyalar, { ornek: durum.ornekMi, kok: e.target.value })));
+  $('proje-sec').addEventListener('change', (e) => paketKartiAc(Number(e.target.value)));
   for (const d of ['hata', 'uyari', 'oneri']) $('goster-' + d).addEventListener('change', (e) => { durum.goster[d] = e.target.checked; listeCiz(); gorunumAyarla(durum.gorunum); });
   $('grup-sec').addEventListener('change', (e) => { durum.grup = e.target.value; listeCiz(); gorunumAyarla(durum.gorunum); });
   $('ara').addEventListener('input', (e) => { durum.ara = e.target.value; listeCiz(); gorunumAyarla(durum.gorunum); });
