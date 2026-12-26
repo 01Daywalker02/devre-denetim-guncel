@@ -3684,6 +3684,7 @@ function uzOku(d, kilif, hatAdlari) {
     katmanBicimleri: null,   // KiCad 9+: katmana göre değişen uç biçimi ("Inner" bütün iç katmanlar demektir)
     yerelAciklik: sayiYa(deger(d, 'clearance', null)),
     maskePayi: sayiYa(deger(d, 'solder_mask_margin', null)),
+    dolguBagi: sayiYa(deger(d, 'zone_connect', null)), isilAra: sayiYa(deger(d, 'thermal_gap', null)),   // 0 bağlanmaz, 1 kollarla, 2 dolu, 3 yalnız delikli uçta kollarla
     kullanilmayaniKaldir: evetMi(d, 'remove_unused_layers'), uclariKoru: evetMi(d, 'keep_end_layers'),
     kilif,
   };
@@ -3719,6 +3720,7 @@ function kilifOku(d, hatAdlari) {
     nitelikler: [], uclar: [], kenarParcalari: [], kenarSekilleri: [],
     avlu: { 'F.CrtYd': [], 'B.CrtYd': [] },   // parçanın kapladığı alanın sınır parçaları (yüzüne göre)
     yerelAciklik: sayiYa(deger(d, 'clearance', null)),
+    dolguBagi: sayiYa(deger(d, 'zone_connect', null)), isilAra: sayiYa(deger(d, 'thermal_gap', null)),
     maskePayi: sayiYa(deger(d, 'solder_mask_margin', null)),   // lehim maskesi açıklığının uçtan taşma payı (mm)
     hatBagiObekleri: [],   // [[uç numaraları], ...] — aynı öbekteki uçlar bilerek birbirine değer
     bakirCizim: 0,
@@ -3781,6 +3783,8 @@ function bolgeOku(d, hatAdlari, kilif = null) {
     oncelik: sayi(deger(d, 'priority', '0')),
     kalinlik: sayi(deger(d, 'min_thickness', '0')),
     yerelAciklik: sayiYa(deger(cocuk(d, 'connect_pads') ?? [], 'clearance', null)),
+    dolguBagi: ({ no: 0, yes: 2, thru_hole_only: 3 })[atomlar(cocuk(d, 'connect_pads') ?? ['connect_pads'])[0]] ?? 1,
+    isilAra: sayiYa(deger(cocuk(d, 'fill') ?? [], 'thermal_gap', null)),
     dolgular: [], sinir: [],
   };
   if (yasak) for (const [alan, ad] of [['iz', 'tracks'], ['gecis', 'vias'], ['uc', 'pads'], ['bakir', 'copperpour'], ['kilif', 'footprints']]) b.yasaklar[alan] = deger(yasak, ad, 'allowed') === 'not_allowed';
@@ -4071,7 +4075,7 @@ __m["src/kurallar_kart_ek.mjs"] = (function () {
 const { yuzeyUzakligi } = __m["src/kurallar_yuzey.mjs"];
 const { DUZEY, GUVEN, KOMUT, hatGorunenAd } = __m["src/bulgu.mjs"];
 const { bolgeKatmanlari, ucKatmanlari } = __m["src/kart_oku.mjs"];
-const { sekilAciklik, sekilMerkezi, kapaliCokgenler, alanDerinligi, noktaAlanda, sinirUzakligi, CokgenDizini } = __m["src/geometri.mjs"];
+const { noktaCokgende, sekilAciklik, sekilMerkezi, kapaliCokgenler, alanDerinligi, noktaAlanda, sinirUzakligi, CokgenDizini } = __m["src/geometri.mjs"];
 
 const ZINCIR = 0.02;      // mm: parça alanı çizgilerinde bu kadar yakın iki uç aynı nokta sayılır (KiCad ile aynı)
 const KENAR_ZINCIR = 0.01; // mm: kart kenar çizgisinde
@@ -4104,6 +4108,7 @@ function kartEkKurallari(c) {
   bostaBakir(c);
   yasakBolgeler(c);
   maskeKoprusu(c);
+  isilKollar(c);
   yuzeyUzakligi(c);
 }
 
@@ -4688,6 +4693,71 @@ function maskeKoprusu(c) {
   }
 }
 
+// ================================================================ K61: ucu dolguya bağlayan ısıl kollar eksik
+const KOL_ADIMI = 0.02;            // mm: uç çevresindeki halkanın örnekleme aralığı
+const VARSAYILAN_KOL = 2, VARSAYILAN_ISIL_ARA = 0.5;   // KiCad'in yeni projedeki değerleri
+/** Şekli `ara` kadar büyütünce oluşan çevre üzerindeki noktalar (dışbükey şekiller). */
+function cevreNoktalari(S, ara) {
+  const r = S.r + ara, o = [], daire = (x, y, a0, a1) => { const n = Math.max(2, Math.ceil((Math.abs(a1 - a0) * r) / KOL_ADIMI)); for (let i = 0; i < n; i++) { const a = a0 + ((a1 - a0) * i) / n; o.push([x + r * Math.cos(a), y + r * Math.sin(a)]); } };
+  if (S.pts.length === 1) { daire(S.pts[0][0], S.pts[0][1], 0, 2 * Math.PI); return o; }
+  let alan = 0; const P = S.pts, m = P.length;
+  for (let i = 0; i < m; i++) { const a = P[i], b = P[(i + 1) % m]; alan += a[0] * b[1] - b[0] * a[1]; }
+  const L = alan < 0 ? [...P].reverse() : P, aci = (i) => { const a = L[i % m], b = L[(i + 1) % m]; return Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.PI / 2; };
+  for (let i = 0; i < m; i++) {
+    const a = L[i], b = L[(i + 1) % m], t = aci(i), u = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(u / KOL_ADIMI));
+    for (let k = 0; k < n; k++) o.push([a[0] + ((b[0] - a[0]) * k) / n + r * Math.cos(t), a[1] + ((b[1] - a[1]) * k) / n + r * Math.sin(t)]);
+    let don = aci(i + 1) - t; while (don < -1e-9) don += 2 * Math.PI; while (don > 2 * Math.PI) don -= 2 * Math.PI;
+    if (don > 1e-9) daire(b[0], b[1], t, t + don);
+  }
+  return o;
+}
+function isilKollar(c) {
+  c.ham.isilKol = [];
+  const enAz = c.ayar.enAzKol ?? VARSAYILAN_KOL;
+  if (!c.ayar.proVar || c.ayar.kapali.has('starved_thermal') || enAz <= 0) return;
+  const bolgeler = new Map();                 // katman|hat → bölge → dolgu dizinleri
+  for (const g of c.dolgular) {
+    if (!g.b.hat || g.b.damla) continue;
+    const a = g.katman + '|' + g.b.hat; let m = bolgeler.get(a); if (!m) bolgeler.set(a, m = new Map());
+    const l = m.get(g.b); if (l) l.push(g.dizin); else m.set(g.b, [g.dizin]);
+  }
+  const eksik = [];
+  for (const o of c.ogeler) {
+    if (o.tip !== 'uc' || !o.hat || !o.sekil?.pts || o.kimlik.bicim === 'custom') continue;
+    const u = o.kimlik, m = bolgeler.get(o.katman + '|' + o.hat);
+    if (!m) continue;
+    for (const [b, dizinler] of m) {
+      const bag = u.dolguBagi ?? u.kilif.dolguBagi ?? b.dolguBagi;
+      if (bag !== 1 && !(bag === 3 && /thru_hole/.test(u.tur))) continue;
+      const cevre = cevreNoktalari(o.sekil, (u.isilAra ?? u.kilif.isilAra ?? b.isilAra ?? VARSAYILAN_ISIL_ARA) / 2);
+      let kol = 0;
+      for (const dz of dizinler) {
+        const ic = cevre.map(([x, y]) => dz.icindeMi(x, y));
+        kol += ic.filter((v, i) => v && !ic[(i + ic.length - 1) % ic.length]).length;
+      }
+      if (kol === 0 || kol >= enAz) continue;
+      // Ucu dolgunun üstüne götüren iz de kol sayılır; delikli uçta KiCad izin katmanına bakmaz.
+      const yari = Math.max(o.kutu[2] - o.kutu[0], o.kutu[3] - o.kutu[1]);
+      for (const t of c.kart.izler) {
+        if (t.hat !== o.hat || (t.katman !== o.katman && !u.delik) || (Math.hypot(t.x1 - o.x, t.y1 - o.y) > yari && Math.hypot(t.x2 - o.x, t.y2 - o.y) > yari)) continue;
+        const icte = (x, y) => noktaCokgende(x, y, cevre), dolguda = (x, y) => dizinler.some((dz) => dz.icindeMi(x, y));
+        if (icte(t.x1, t.y1) ? dolguda(t.x2, t.y2) : icte(t.x2, t.y2) && dolguda(t.x1, t.y1)) kol++;
+      }
+      if (kol < enAz) eksik.push({ o, u, b, kol, x: u.x, y: u.y, katman: o.katman });
+    }
+  }
+  c.ham.isilKol = eksik.map((v) => ({ uc: v.o.ad, katman: v.katman, kol: v.kol, x: v.x, y: v.y }));
+  if (!eksik.length) return;
+  const v = eksik[0], adlar = [...new Set(eksik.map((e) => e.o.ad))];
+  c.ekle({
+    kod: 'K61', duzey: DUZEY.ONERI, guven: GUVEN.KESIN, kicad: 'starved_thermal',
+    baslik: 'Uç, bakır dolguya eksik kolla bağlı',
+    neden: `${adlar.length} uç geniş bakıra beklenenden az kolla bağlanıyor (en az ${enAz} kol istenmiş, ${eksik.some((e) => e.kol !== v.kol) ? `kimi uçta ${v.kol}` : v.kol} kol var): ${adlar.slice(0, 8).join(', ')}${adlar.length > 8 ? ` ve ${adlar.length - 8} uç daha` : ''}. Yakındaki iz ya da delik kolların önünü kesmiş. Yüksek akım tek ince koldan geçer; lehim çatlarsa bağlantı kopar.`,
+    duzeltme: 'Ucun yanındaki izi ya da geçişi biraz uzaklaştırıp dolguyu yenileyin. Yer yoksa uçtan dolguya elle kısa bir iz çekin.',
+    nerede: c.yer(v.x, v.y, v.katman), konum: `Kart · ${c.KATMAN_ADI(v.katman)} · ${v.o.ad}`, isaretler: isaretle(eksik),
+  });
+}
+
 return { lehimKoprusuMu, kartEkKurallari };
 })();
 
@@ -5010,6 +5080,7 @@ function kartAyarlari(pro) {
     enKucukDelik: sayiYa(r.min_through_hole_diameter),
     delikAciklik: sayiYa(r.min_hole_clearance),
     delikDelik: sayiYa(r.min_hole_to_hole),
+    enAzKol: sayiYa(r.min_resolved_spokes),
     siniflar: Array.isArray(ns.classes) ? ns.classes : [],
     desenler: Array.isArray(ns.netclass_patterns) ? ns.netclass_patterns : [],
     atamalar: ns.netclass_assignments && typeof ns.netclass_assignments === 'object' ? ns.netclass_assignments : {},
@@ -5884,7 +5955,7 @@ function kartKurallari(kart, pro, { dolguVarsay = false, cevrilmis = false, dru 
   }
   kapsam.push(ayar.proVar ? `Açıklık, delik ve iz kuralları proje dosyasından${druOku && !druOku.hata ? ' ve özel kural dosyasından' : ''} alındı.` : 'Proje dosyası (.kicad_pro) yüklenmediği için açıklık, delik ve iz genişliği kuralları bilinmiyor; kartta yalnızca kısa devre ve bağlantı denetlendi.');
   if (varsayilanDolgu) kapsam.push(`${varsayilanDolgu} bakır alanın hesaplanmış dolgusu dosyada yok; bu alanların sınırı içindeki aynı hatlı uçlar birbirine bağlı varsayıldı. Dolgunun izlerle bölünüp bölünmediğini kendi programınızda denetleyin.`);
-  kapsam.push('Baskı (yazı) katmanı ve bakır dolgudaki ısıl bağlantı kolları denetlenmedi.');
+  kapsam.push('Baskı (yazı) katmanı denetlenmedi.');
   {
     const AD = { clearance: 'hatlar arası açıklık', copper_edge_clearance: 'kart kenarına uzaklık', hole_clearance: 'delik–bakır açıklığı', drill_out_of_range: 'delik çapı', annular_width: 'halka genişliği', hole_to_hole: 'delikler arası uzaklık', track_width: 'iz genişliği' };
     const atlanan = Object.keys(AD).filter((k) => ayar.kapali.has(k)).map((k) => AD[k]);
@@ -8021,6 +8092,336 @@ function rp2040Yolu(c) {
 return { tasarimAyarKurallari };
 })();
 
+// ===== src/kurallar_tasarim_aile.mjs
+__m["src/kurallar_tasarim_aile.mjs"] = (function () {
+// Tasarım bilgisi kurallarının beşinci bölümü (T64 – T82): çip ailelerinin üretici belgesinde yazan, yalnız şemadan denetlenebilen bağlantıları.
+const { DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
+const { direncOku, kondansatorOku } = __m["src/parca_tani.mjs"];
+
+const kimlik = (so) => `${so.deger} ${so.sembol.libId.split(':').pop()}`;
+const sadeAd = (ad) => ad.replace(/~\{([^}]*)\}/g, '$1').replace(/\{slash\}/g, '/').toUpperCase();
+const adParcalari = (ad) => sadeAd(ad).split(/[/(),\s|]+/).filter(Boolean);
+const bacakYaz = (c, p, x) => c.ekle({ guven: GUVEN.MUHTEMEL, nerede: c.konumu(p), konum: `${sayfaAdi(p.ornek)} · ${bacakAdi(p)}`, parca: p.so.ref, hat: p.hat, ...x });
+const uclar = (c, hat) => (hat ? hat.bacaklar.filter(c.gercek) : []);
+const bul = (c, so, re) => c.tumBacaklar(so).filter((p) => adParcalari(p.ad).some((a) => re.test(a)));
+const say = (v, birim) => `${String(Math.round(v * 100) / 100).replace('.', ',')} ${birim}`;
+const uF = (f) => (f >= 1e-6 ? say(f * 1e6, 'µF') : say(f * 1e9, 'nF'));
+const ohm = (r) => (r >= 1000 ? say(r / 1000, 'kΩ') : say(r, 'Ω'));
+const artiRay = (c, hat) => !!hat && c.ray(hat) && !c.toprakMi(hat);
+/** Hattaki tek dirençler ve öbür uçları. */
+const direncler = (c, hat) => uclar(c, hat).filter((p) => c.tur(p.so) === 'direnc').map((p) => ({ so: p.so, r: direncOku(p.so.deger), hat: c.karsiBacak(p)?.hat ?? null })).filter((x) => x.hat && x.hat !== hat);
+/** Hattan verilen hatta (ya da koşula uyan hatta) giden kondansatörler. */
+const kondansatorler = (c, hat, hedef) => uclar(c, hat).filter((p) => c.tur(p.so) === 'kondansator').map((p) => ({ so: p.so, f: kondansatorOku(p.so.deger), hat: c.karsiBacak(p)?.hat ?? null })).filter((x) => x.hat && hedef(x.hat));
+/** Hatta işlevi bilinmeyen parça varsa "yok" denemez. */
+const bilinmeyenVar = (c, hat) => uclar(c, hat).some((p) => ['bilinmiyor', 'baglanti', 'kopru', 'takilmaz'].includes(c.tur(p.so)));
+
+function tasarimAileKurallari(c) {
+  icBesleme(c);
+  acilisSeviyesi(c);
+  yalnizGiris(c);
+  bellekUclari(c);
+  dugme(c);
+  yukPompasi(c);
+  onyuklemeDugmesi(c);
+  i2cDirenci(c);
+  sonlandirma(c);
+  hassasDirenc(c);
+  usbSeriDirenc(c);
+  kristalFrekansi(c);
+  i2cToprakta(c);
+  geriBeslemeDugumde(c);
+  dugumDiyodu(c);
+  i2cYuvasi(c);
+  karsitAdliHat(c);
+  basvuruUclari(c);
+}
+
+// ================================================================ T64 / T65: çipin iç düzenleyicisinin çıkış bacağı
+const ESP = 'https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/';
+const IC_BESLEME = [
+  { desen: /STM32F4\d/i, bacak: /^VCAP_?\d?$/, enAz: 2.2e-6, enCokV: 1.5, kapatan: /^BYPASS_REG$/, kaynak: 'ST AN4488 (STM32F4 donanım kılavuzu): VCAP bacaklarının her birine 2,2 µF, tek VCAP bacaklı kılıfta 4,7 µF.' },
+  { desen: /STM32H7[45]/i, bacak: /^VCAP_?\d?$/, enAz: 2.2e-6, enCokV: 1.5, kaynak: 'ST AN4938 (STM32H7 donanım kılavuzu): her VCAP bacağına 2,2 µF.' },
+  { desen: /AT(MEGA|90USB)(8|16|32|64|128)U[246]/i, bacak: /^UCAP$/, enAz: 1e-6, enCokV: 3.7, ayni: /^UVCC$/, kaynak: 'Microchip ATmega16U4/32U4 veri sayfası: UCAP bacağına 1 µF.' },
+  { desen: /ENC28J60/i, bacak: /^VCAP$/, enAz: 1e-6, onerilen: '10 µF', enCokV: 2.8, kaynak: 'Microchip ENC28J60 veri sayfası (DS39662): VCAP bacağına 10 µF (en az 1 µF).' },
+  { desen: /(^|[^A-Z0-9])RP2040/i, bacak: /^(VREG_)?VOUT$/, enAz: 1e-6, enCokV: 1.5, kaynak: 'Raspberry Pi, Hardware design with RP2040: iç düzenleyicinin çıkışına 1 µF.' },
+];
+function icBesleme(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const t = IC_BESLEME.find((x) => x.desen.test(kimlik(so)));
+    if (!t || (t.kapatan && bul(c, so, t.kapatan).some((p) => artiRay(c, p.hat)))) continue;
+    for (const hat of new Set(bul(c, so, t.bacak).map((p) => p.hat))) {
+      const p = bul(c, so, t.bacak).find((q) => q.hat === hat), v = hat ? c.gv(hat) : null, onerilen = t.onerilen ?? uF(t.enAz);
+      if (v !== null && v > t.enCokV && !(t.ayni && bul(c, so, t.ayni).some((q) => q.hat === hat))) {
+        bacakYaz(c, p, { kod: 'T65', duzey: DUZEY.HATA, baslik: 'Çipin kendi ürettiği çekirdek beslemesi dış beslemeye bağlanmış', neden: `${bacakAdi(p)}, çipin içindeki düzenleyicinin çıkışıdır ve en çok ${say(t.enCokV, 'V')} dolayındadır; burada ${say(v, 'V')} hattına bağlı. İki kaynak çakışır, çip bozulabilir.`, duzeltme: `Bacağı "${hatGorunenAd(hat.ad)}" hattından ayırın; yalnız toprağa giden ${onerilen} kondansatör bağlı kalsın.`, kaynak: t.kaynak });
+        continue;
+      }
+      const l = hat ? kondansatorler(c, hat, c.toprakMi) : [], toplam = l.reduce((n, x) => n + (x.f ?? NaN), 0);
+      if (!l.length) {
+        if (hat && bilinmeyenVar(c, hat)) continue;
+        bacakYaz(c, p, { kod: 'T64', duzey: DUZEY.HATA, baslik: 'Çipin iç düzenleyicisinin çıkışında kondansatör yok', neden: `${bacakAdi(p)}, çipin içindeki düzenleyicinin çıkışıdır ve toprağa giden bir kondansatör ister; burada bulunamadı. Kondansatör yoksa çekirdek beslemesi kararsız olur, çip çalışmayabilir.`, duzeltme: `Bacaktan toprağa ${onerilen} seramik kondansatör koyun, bacağa çok yakın yerleştirin.`, kaynak: t.kaynak });
+      } else if (toplam < t.enAz * 0.5) {
+        bacakYaz(c, p, { kod: 'T64', duzey: DUZEY.UYARI, baslik: 'Çipin iç düzenleyicisinin kondansatörü küçük', neden: `${bacakAdi(p)} hattında toprağa toplam ${uF(toplam)} var (${l.map((x) => x.so.ref).join(', ')}); belge en az ${uF(t.enAz)} ister.`, duzeltme: `Kondansatörü ${onerilen} yapın.`, kaynak: t.kaynak });
+      }
+    }
+  }
+}
+
+// ================================================================ T66: ESP32 ailesinde açılış seviyesi yanlış yöne çekilmiş
+const ACILIS = [
+  { desen: /ESP32-?S3/i, belge: 'esp32s3', l: [{ no: 0, ters: 'toprak', etki: 'program değil yükleyici açılır' }, { no: 45, ters: 'arti', bellek: true }, { no: 46, ters: 'arti', etki: 'program yükleme kipi açılamaz', hafif: true }] },
+  { desen: /ESP32-?S2/i, belge: 'esp32s2', l: [{ no: 0, ters: 'toprak', etki: 'program değil yükleyici açılır' }, { no: 46, ters: 'arti', etki: 'program yükleme kipi açılamaz', hafif: true }] },
+  { desen: /ESP32-?C3/i, belge: 'esp32c3', l: [{ no: 9, ters: 'toprak', etki: 'program değil yükleyici açılır' }, { no: 8, ters: 'toprak', etki: 'program yükleme kipi açılamaz', hafif: true }, { no: 2, ters: 'toprak', etki: 'program yükleme kipi açılamaz', hafif: true }] },
+  { desen: /ESP32-?C6/i, belge: 'esp32c6', l: [{ no: 9, ters: 'toprak', etki: 'program değil yükleyici açılır' }] },
+  { desen: /ESP32(?!-?[SCHP]\d)/i, belge: 'esp32', l: [{ no: 0, ters: 'toprak', etki: 'program değil yükleyici açılır' }, { no: 12, ters: 'arti', bellek: true, ad: 'MTDI' }, { no: 2, ters: 'arti', etki: 'program yükleme kipi açılamaz', hafif: true }] },
+];
+const GELISTIRME_KARTI = /DEVKIT|NODEMCU|DEV_?KIT|DEVKITC|PICO-KIT|XIAO|FEATHER/i;
+const G = (no) => new RegExp(`^(GPIO|IO|GP)_?${no}$`);
+const espMi = (so) => /ESP32/i.test(kimlik(so)) && !GELISTIRME_KARTI.test(kimlik(so));
+function acilisSeviyesi(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !espMi(so)) continue;
+    const t = ACILIS.find((x) => x.desen.test(kimlik(so)));
+    if (!t) continue;
+    for (const s of t.l) {
+      const p = bul(c, so, G(s.no))[0] ?? (s.ad && bul(c, so, new RegExp(`^${s.ad}$`))[0]);
+      if (!p?.hat) continue;
+      const l = direncler(c, p.hat).filter((x) => x.r !== null), top = (f) => l.filter((x) => f(x.hat)).reduce((g, x) => g + 1 / Math.max(x.r, 1), 0);
+      const yukari = top((h) => artiRay(c, h)) + (artiRay(c, p.hat) ? 1 : 0), asagi = top(c.toprakMi) + (c.toprakMi(p.hat) ? 1 : 0);
+      const ters = s.ters === 'arti' ? yukari > asagi : asagi > yukari;
+      if (!ters) continue;
+      const yon = s.ters === 'arti' ? 'artı beslemeye' : 'toprağa';
+      const bellek = s.bellek ? `bellek beslemesi 1,8 V'a geçer; 3,3 V'luk bellek çalışmaz ve modül açılmaz (çipin kalıcı ayarı değiştirilmemişse)` : s.etki;
+      bacakYaz(c, p, { kod: 'T66', duzey: s.hafif ? DUZEY.ONERI : s.bellek ? DUZEY.UYARI : DUZEY.HATA, baslik: 'ESP32 açılış bacağı yanlış seviyeye çekilmiş', neden: `${so.ref} parçasının GPIO${s.no} bacağına çip açılırken bakar. Burada ${yon} çekili (hat "${hatGorunenAd(p.hat.ad)}"); bu durumda ${bellek}.`, duzeltme: s.ters === 'arti' ? 'Artı beslemeye giden direnci kaldırın ya da bu işi başka bir bacağa verin.' : 'Direnci artı beslemeye alın ya da bu işi başka bir bacağa verin. Yükleme düğmesi toprağa bağlanabilir, direnç bağlanamaz.', kaynak: `Espressif donanım tasarım kılavuzu, "Strapping Pins": ${ESP}${t.belge}/schematic-checklist.html` });
+    }
+  }
+}
+
+// ================================================================ T67: ESP32'nin yalnız giriş olan uçları çıkış gibi kullanılmış
+function yalnizGiris(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !espMi(so) || /ESP32-?[SCHP]\d/i.test(kimlik(so))) continue;
+    for (const p of bul(c, so, /^(GPIO|IO)_?3[4-9]$|^SENSOR_(VP|VN|CAPP|CAPN)$|^VDET_[12]$/)) {
+      const ot = uclar(c, p.hat).filter((q) => q.so !== so);
+      if (!ot.length || c.ray(p.hat)) continue;
+      const i2c = ot.find((q) => c.tur(q.so) === 'entegre' && adParcalari(q.ad).some((a) => /^(SDA|SCL)\d*$/.test(a)));
+      const surulen = (q, uzak = false) => { const t = c.tur(q.so);
+        if (['mosfet', 'bjt', 'transistor'].includes(t)) return /^(G|B|GATE|BASE)\d*$/.test(sadeAd(q.ad));
+        if (t === 'entegre') return q.tur === 'input';
+        if (t === 'led') return true;
+        if (t !== 'direnc' || uzak) return false;
+        const h = c.karsiBacak(q)?.hat; if (!h) return false;
+        if (c.ray(h)) return null;                                            // çekme direnci: karar verdirmez
+        const u = uclar(c, h).filter((x) => x.so !== q.so).map((x) => surulen(x, true)); return u.length > 0 && u.every((x) => x === true); };
+      const l = ot.filter((q) => !['kondansator', 'testnoktasi'].includes(c.tur(q.so))).map((q) => surulen(q)).filter((x) => x !== null);
+      if (!i2c && !(l.length && l.every((x) => x === true))) continue;
+      bacakYaz(c, p, { kod: 'T67', duzey: DUZEY.HATA, baslik: 'ESP32\'nin yalnız giriş olan ucu çıkış gibi kullanılmış', neden: `${bacakAdi(p)} yalnız giriştir, bir şeyi süremez. "${hatGorunenAd(p.hat.ad)}" hattında ise ${i2c ? `${bacakAdi(i2c)} gibi iki yönlü çalışan bir uç` : `yalnız sürülmesi gereken uçlar (${ot.slice(0, 3).map(bacakAdi).join(', ')})`} var.`, duzeltme: 'Bu hattı GPIO34 – GPIO39 dışında boş bir uca taşıyın.', kaynak: `Espressif ESP32 donanım tasarım kılavuzu, "GPIO": GPIO34 – GPIO39 yalnız giriştir, iç çekme direnci yoktur. ${ESP}esp32/schematic-checklist.html` });
+    }
+  }
+}
+
+// ================================================================ T68: ESP32 modülünde belleğe giden uçlar kullanılmış
+function bellekUclari(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !/ESP32-?(WROOM|WROVER)(?!-?\d*[SCHP]\d)/i.test(kimlik(so)) || GELISTIRME_KARTI.test(kimlik(so))) continue;
+    const l = bul(c, so, /^(GPIO|IO)_?([6-9]|1[01])$|^(SD[0-3]|SD_?DATA_?[0-3]|SD_?CMD|SCS|SCK|SHD|SWP|SD_?CLK)$/).filter((p) => p.hat && uclar(c, p.hat).some((q) => q.so !== so && !['baglanti', 'testnoktasi'].includes(c.tur(q.so))));
+    if (!l.length) continue;
+    bacakYaz(c, l[0], { kod: 'T68', duzey: DUZEY.HATA, baslik: 'ESP32 modülünde belleğe ayrılmış uçlar kullanılmış', neden: `${so.ref} modülünde ${l.map((p) => sadeAd(p.ad)).join(', ')} uçları (GPIO6 – GPIO11) modülün içindeki belleğe bağlıdır; burada başka parçalara da gidiyor. Modül açılmayabilir ya da çalışırken kilitlenir.`, duzeltme: 'Bu hatları başka boş uçlara taşıyın, GPIO6 – GPIO11 uçlarını boş bırakın.', kaynak: `Espressif ESP32 donanım tasarım kılavuzu, "SDIO": ${ESP}esp32/schematic-checklist.html` });
+  }
+}
+
+// ================================================================ T69: düğmenin iki kontağı aynı hatta
+function dugme(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'anahtar') continue;
+    const l = c.tumBacaklar(so).filter((p) => !/^(SH|SHIELD|MP|GND|S\d?H)\d*$/.test(sadeAd(p.ad)) && !/^(SH|MP)/i.test(p.numara)), bagli = l.filter((p) => p.hat && uclar(c, p.hat).length > 1);
+    if (l.length < 2 || l.length > 4 || bagli.length < 2 || new Set(bagli.map((p) => p.hat)).size !== 1 || !uclar(c, bagli[0].hat).some((p) => p.so !== so)) continue;
+    const bos = l.length - bagli.length;
+    bacakYaz(c, bagli[0], { kod: 'T69', duzey: bos ? DUZEY.UYARI : DUZEY.HATA, guven: bos ? GUVEN.MUHTEMEL : GUVEN.KESIN, baslik: 'Düğmenin bağlı bütün uçları aynı hatta', neden: `${so.ref} düğmesinin bağlı ${bagli.length} ucu da "${hatGorunenAd(bagli[0].hat.ad)}" hattında${bos ? ` (${bos} ucu boşta)` : ''}. Düğmeye basınca devrede hiçbir şey değişmez.`, duzeltme: 'Dört uçlu düğmelerde uçlar ikişer ikişer içeriden birleşiktir. Düğmenin iki ayrı kontağını iki ayrı hatta bağlayın.', kaynak: 'tscircuit denetim kuralları: anahtarın iki kontağı ayrı hatlarda olmalıdır.' });
+  }
+}
+
+// ================================================================ T70: RS-232 çeviricinin yük pompası kondansatörleri
+function yukPompasi(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !/(MAX|ST|SP|ICL|ADM|TRS|HIN)3?2[03]?2/i.test(kimlik(so)) || !/(^|[^A-Z0-9])(MAX|ST|SP|ICL|ADM|TRS|HIN)(3232|3222|232|202)/i.test(kimlik(so))) continue;
+    const b = (re) => c.tumBacaklar(so).find((p) => re.test(sadeAd(p.ad).replace('−', '-'))), C = [[b(/^C1\+$/), b(/^C1-$/)], [b(/^C2\+$/), b(/^C2-$/)]], V = [b(/^VS?\+$/), b(/^VS?-$/)];
+    if (C.flat().some((p) => !p)) continue;
+    const eksik = [];
+    for (const [arti, eksi] of C) if (!arti.hat || !eksi.hat || !(kondansatorler(c, arti.hat, (h) => h === eksi.hat).length || bilinmeyenVar(c, arti.hat))) eksik.push([arti, `${sadeAd(arti.ad)} ile ${sadeAd(eksi.ad)} arasında`]);
+    for (const p of V) if (p && (!p.hat || !(kondansatorler(c, p.hat, () => true).length || bilinmeyenVar(c, p.hat)))) eksik.push([p, `${sadeAd(p.ad)} bacağında`]);
+    if (eksik.length) bacakYaz(c, eksik[0][0], { kod: 'T70', duzey: DUZEY.HATA, baslik: 'RS-232 çeviricinin gerilim üreten kondansatörü yok ya da yanlış yerde', neden: `${so.ref} (${so.deger}) RS-232 gerilimini kondansatörlerle üretir. ${eksik.map((x) => x[1]).join('; ')} kondansatör bulunamadı.`, duzeltme: 'C1+ ile C1−, C2+ ile C2− arasına birer; V+ ve V− bacaklarına birer kondansatör koyun. Değeri parçanın kendi belgesinden alın (MAX3232, 3,3 V: 0,1 µF).', kaynak: 'Texas Instruments MAX3232 veri sayfası, uygulama devresi ve kondansatör tablosu.' });
+  }
+}
+
+// ================================================================ T71: RP2040/RP2350 yükleme düğmesi dirençsiz
+function onyuklemeDugmesi(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !/(^|[^A-Z0-9])RP2(040|350)/i.test(kimlik(so))) continue;
+    const p = bul(c, so, /^QSPI_(SS|CSN|CS)(_N)?$/)[0];
+    const d = p?.hat && uclar(c, p.hat).find((q) => c.tur(q.so) === 'anahtar' && c.tumBacaklar(q.so).some((x) => c.toprakMi(x.hat)));
+    if (d) bacakYaz(c, p, { kod: 'T71', duzey: DUZEY.ONERI, baslik: 'Yükleme düğmesi bellek seçme hattını dirençsiz toprağa çekiyor', neden: `${d.so.ref} düğmesi "${hatGorunenAd(p.hat.ad)}" hattını doğrudan toprağa bağlıyor. Çip bu hattı yüksek seviyede sürerken düğmeye basılırsa çıkışı kısa devre olur.`, duzeltme: 'Düğmeye seri 1 kΩ direnç koyun.', kaynak: 'Raspberry Pi, Hardware design with RP2040 / RP2350: düğme yolunda 1 kΩ direnç.' });
+  }
+}
+
+// ================================================================ T72: I²C çekme direnci çok küçük
+const I2C_AKIM = 3e-3, I2C_DUSUK = 0.4;     // girişin 3 mA'de en çok 0,4 V'a inmesi beklenir
+function i2cDirenci(c) {
+  const hatlar = new Set(c.bilesenler.filter((so) => c.tur(so) === 'entegre').flatMap((so) => bul(c, so, /^(I2C\d*_?)?(SDA|SCL)\d*$/)).map((p) => p.hat).filter((h) => h && !c.ray(h)));
+  for (const hat of hatlar) {
+    const l = direncler(c, hat).filter((x) => x.r > 0 && artiRay(c, x.hat) && c.gv(x.hat) > 0);
+    if (!l.length) continue;
+    const V = Math.max(...l.map((x) => c.gv(x.hat))), r = 1 / l.reduce((g, x) => g + 1 / x.r, 0), enAz = (V - I2C_DUSUK) / I2C_AKIM;
+    if (r >= enAz * 0.9) continue;
+    const p = uclar(c, hat).find((q) => c.tur(q.so) === 'entegre');
+    bacakYaz(c, p, { kod: 'T72', duzey: DUZEY.UYARI, baslik: 'I²C çekme direnci çok küçük', neden: `"${hatGorunenAd(hat.ad)}" hattını ${l.map((x) => `${x.so.ref} (${x.so.deger})`).join(', ')} toplam ${ohm(r)} ile ${say(V, 'V')} beslemeye çekiyor. Standart ve hızlı kipteki parçalar en az ${ohm(enAz)} için tasarlanır; daha küçük dirençte hattı yeterince aşağı çekemeyebilirler.`, duzeltme: 'Direnci 2,2 kΩ – 4,7 kΩ yapın. Değer yanlış yazılmış da olabilir.', kaynak: 'Texas Instruments SLVA689: en küçük çekme direnci = (besleme − 0,4 V) / 3 mA.' });
+  }
+}
+
+// ================================================================ T73: CAN / RS-485 sonlandırma direnci yanlış yerde ya da değerde
+function sonlandirma(c) {
+  const gorulen = new Set();
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const can = [bul(c, so, /^CAN_?H$/)[0], bul(c, so, /^CAN_?L$/)[0]];
+    const rs = /(485|SN65HVD|THVD|SP34[89]\d|ADM(2\d{3}|3\d{3})|ISL\d{4,5}|SN75176|ST348|LTC?1?485)/i.test(kimlik(so)) ? [bul(c, so, /^(A|D\+)$/)[0], bul(c, so, /^(B|D-)$/)[0]] : [];
+    const [a, b] = can[0] && can[1] ? can : rs;
+    if (!a?.hat || !b?.hat || a.hat === b.hat || gorulen.has(a.hat)) continue;
+    gorulen.add(a.hat);
+    const arada = direncler(c, a.hat).filter((x) => x.hat === b.hat && x.r > 0), r = arada.length ? 1 / arada.reduce((g, x) => g + 1 / x.r, 0) : null;
+    const yan = [...direncler(c, a.hat), ...direncler(c, b.hat)].find((x) => c.toprakMi(x.hat) && x.r >= 100 && x.r <= 130);
+    const ad = can[0] && can[1] ? 'CANH ile CANL' : 'A ile B', kaynak = 'Texas Instruments SLLA270 (CAN) ve SLLA272 (RS-485): hattın iki ucunda, iki tel arasında 120 Ω.';
+    if (yan) bacakYaz(c, a, { kod: 'T73', duzey: DUZEY.HATA, baslik: 'Sonlandırma direnci iki tel arasında değil, toprakta', neden: `${yan.so.ref} (${yan.so.deger}) ${so.ref} parçasının hattından toprağa gidiyor. Sonlandırma direnci ${ad} arasında olmalı; toprağa bağlanınca hattı sürekli aşağı çeker.`, duzeltme: `Direncin toprağa giden ucunu öbür tele alın (${ad} arası).`, kaynak });
+    else if (r !== null && (r < 54 || (r > 150 && r < 1000))) bacakYaz(c, a, { kod: 'T73', duzey: DUZEY.UYARI, baslik: 'Sonlandırma direncinin değeri uygun değil', neden: `${so.ref} parçasında ${ad} arasında toplam ${ohm(r)} var (${arada.map((x) => `${x.so.ref} ${x.so.deger}`).join(', ')}). Hattın iki ucunda birer 120 Ω beklenir; ${r < 54 ? 'bu kadar küçük direnç sürücüyü zorlar' : 'bu değer yansımayı yeterince önlemez'}.`, duzeltme: 'Bu kart hattın ucundaysa tek 120 Ω kullanın; ortasındaysa direnci kaldırın.', kaynak });
+  }
+}
+
+// ================================================================ T74: çipin iç akımını belirleyen direnç yanlış ya da yok
+const HASSAS = [
+  { desen: /ESP8266EX/i, bacak: /^RES12K$/, r: [12000], kaynak: 'Espressif ESP8266EX donanım tasarım kılavuzu: RES12K bacağından toprağa 12 kΩ, %1.' },
+  { desen: /ENC28J60/i, bacak: /^RBIAS$/, r: [2320, 2000, 2700], kaynak: 'Microchip ENC28J60 veri sayfası (DS39662): RBIAS bacağından toprağa 2,32 kΩ, %1 (eski çip sürümlerinde 2 kΩ ya da 2,7 kΩ).' },
+];
+function hassasDirenc(c) {
+  for (const so of c.bilesenler) {
+    const t = c.tur(so) === 'entegre' && HASSAS.find((x) => x.desen.test(kimlik(so)));
+    const p = t && bul(c, so, t.bacak)[0];
+    if (!p) continue;
+    const l = p.hat ? direncler(c, p.hat).filter((x) => c.toprakMi(x.hat)) : [], r = l.length === 1 ? l[0].r : null;
+    if (!l.length ? (p.hat && uclar(c, p.hat).length > 1) : r === null || t.r.some((x) => Math.abs(r - x) <= x * 0.03)) continue;
+    bacakYaz(c, p, { kod: 'T74', duzey: l.length ? DUZEY.UYARI : DUZEY.HATA, baslik: 'Çipin iç akımını belirleyen direnç yok ya da yanlış', neden: `${bacakAdi(p)} toprağa ${ohm(t.r[0])} direnç ister; burada ${l.length ? `${l[0].so.ref} = ${l[0].so.deger}` : 'direnç yok'}. İletişim zayıflar ya da hiç çalışmaz.`, duzeltme: `Bacaktan toprağa ${ohm(t.r[0])}, %1 direnç koyun.`, kaynak: t.kaynak });
+  }
+}
+
+// ================================================================ T75: USB veri hattının seri direnci
+const USB_SERI = [
+  { desen: /(^|[^A-Z0-9])RP2(040|350)/i, arti: /^USB_DP$/, eksi: /^USB_DM$/, r: '27 Ω', kaynak: 'Raspberry Pi, Hardware design with RP2040 / RP2350: USB_DP ve USB_DM hatlarına çipin yakınında 27 Ω.' },
+  { desen: /AT(MEGA|90USB)(8|16|32|64|128)U[246]/i, arti: /^D\+$/, eksi: /^D-$/, r: '22 Ω', kaynak: 'Microchip ATmega16U4/32U4 veri sayfası: D+ ve D− hatlarına 22 Ω seri direnç.' },
+];
+function usbSeriDirenc(c) {
+  for (const so of c.bilesenler) {
+    const t = c.tur(so) === 'entegre' && USB_SERI.find((x) => x.desen.test(kimlik(so)));
+    if (!t) continue;
+    const uc = [bul(c, so, t.arti)[0], bul(c, so, t.eksi)[0]];
+    if (uc.some((p) => !p?.hat)) continue;
+    const seri = uc.map((p) => direncler(c, p.hat).filter((x) => !c.ray(x.hat) && x.r !== null && x.r < 1000)), dogrudan = uc.filter((p) => uclar(c, p.hat).some((q) => c.tur(q.so) === 'baglanti'));
+    if (seri.every((l) => l.length === 1) && Math.abs(seri[0][0].r - seri[1][0].r) > 0.1 * Math.max(seri[0][0].r, seri[1][0].r)) bacakYaz(c, uc[0], { kod: 'T75', duzey: DUZEY.UYARI, baslik: 'USB veri hatlarının seri dirençleri birbirinden farklı', neden: `${seri[0][0].so.ref} = ${seri[0][0].so.deger}, ${seri[1][0].so.ref} = ${seri[1][0].so.deger}. İki tel eşit davranmaz, bağlantı kararsız olur.`, duzeltme: `İki direnci de ${t.r} yapın.`, kaynak: t.kaynak });
+    else if (dogrudan.length === 2) bacakYaz(c, uc[0], { kod: 'T75', duzey: DUZEY.ONERI, baslik: 'USB veri hatlarında seri direnç yok', neden: `${so.ref} parçasının USB veri uçları yuvaya doğrudan gidiyor; üretici araya direnç koyar.`, duzeltme: `Her veri hattına çipin yakınında ${t.r} seri direnç koyun.`, kaynak: t.kaynak });
+  }
+}
+
+// ================================================================ T76: ESP32 ailesinin ana kristali 40 MHz değil
+function kristalFrekansi(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !espMi(so) || /WROOM|WROVER|MINI|PICO|ESP32-?(C2|H2|P4)/i.test(kimlik(so))) continue;
+    const p = bul(c, so, /^XTAL_P$/)[0], k = p?.hat && [p.hat, ...direncler(c, p.hat).map((x) => x.hat)].flatMap((h) => uclar(c, h)).find((q) => c.tur(q.so) === 'kristal');
+    const m = k && /(\d+(?:[.,]\d+)?)\s*M(?:HZ)?(?![A-Z0-9])/i.exec(k.so.deger), f = m && Number(m[1].replace(',', '.'));
+    if (f && Math.abs(f - 40) > 0.01) bacakYaz(c, k, { kod: 'T76', duzey: DUZEY.HATA, baslik: 'ESP32 ana kristali 40 MHz değil', neden: `${k.so.ref} kristali ${say(f, 'MHz')}. ${so.ref} için Espressif yazılımı yalnız 40 MHz ana kristali destekler.`, duzeltme: '40 MHz kristal kullanın; yük kondansatörlerini yeni kristalin belgesine göre seçin.', kaynak: `Espressif donanım tasarım kılavuzu, "External Main Crystal": ${ESP}esp32/schematic-checklist.html` });
+  }
+}
+
+// ================================================================ T77: I²C çekme direnci besleme yerine toprağa gidiyor
+const sonAd = (hat) => hat.ad.split('/').pop().replace(/[{}~]/g, '').toUpperCase();
+function i2cToprakta(c) {
+  for (const hat of c.b.hatlar) {
+    if (c.ray(hat) || !/(^|[_\-.])(SDA|SCL)\d*($|[_\-.])/.test(sonAd(hat))) continue;
+    const l = direncler(c, hat), yere = l.filter((x) => c.toprakMi(x.hat) && x.r >= 500 && x.r <= 50000);
+    if (!yere.length || l.some((x) => artiRay(c, x.hat))) continue;
+    const p = uclar(c, hat).find((q) => q.so === yere[0].so);
+    bacakYaz(c, p, { kod: 'T77', duzey: DUZEY.HATA, baslik: 'I²C çekme direnci toprağa bağlanmış', neden: `"${hatGorunenAd(hat.ad)}" hattındaki ${yere[0].so.ref} (${yere[0].so.deger}) toprağa gidiyor ve hattı artı beslemeye çeken direnç yok. I²C hattı boştayken yüksek seviyede olmalı; burada hep düşük kalır, haberleşme çalışmaz.`, duzeltme: 'Direncin toprağa giden ucunu artı beslemeye alın.', kaynak: 'NXP UM10204, I²C-bus specification: SDA ve SCL artı beslemeye çekilir.' });
+  }
+}
+
+// ================================================================ T78: düzenleyicinin geri besleme bacağı bobinden önce, anahtarlama düğümünde
+const DUGUM = /^(SW|LX|PH|PHASE|VSW|SWITCH)\d*$/;
+function geriBeslemeDugumde(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre') continue;
+    const sw = c.tumBacaklar(so).find((p) => p.hat && DUGUM.test(sadeAd(p.ad))), fb = sw && c.tumBacaklar(so).find((p) => p.hat === sw.hat && /^(FB|VFB|FEEDBACK|VSENSE|VOS)\d*$/.test(sadeAd(p.ad)));
+    if (!fb || !uclar(c, sw.hat).some((p) => ['bobin', 'boncuk'].includes(c.tur(p.so)))) continue;
+    bacakYaz(c, fb, { kod: 'T78', duzey: DUZEY.HATA, baslik: 'Geri besleme bacağı bobinin yanlış tarafında', neden: `${bacakAdi(fb)} ile ${bacakAdi(sw)} aynı hatta. Geri besleme çıkış gerilimini ölçmelidir; bobinden önceki uç sürekli açılıp kapanır, düzenleyici çıkışı ayarlayamaz.`, duzeltme: 'Geri besleme bacağını bobinin öbür ucuna, çıkış kondansatörünün olduğu hatta (ya da oradaki gerilim bölücüye) bağlayın.', kaynak: 'Anahtarlamalı düzenleyici temel devresi: geri besleme çıkış kondansatöründen alınır (ör. Texas Instruments LM3671 veri sayfası).' });
+  }
+}
+
+// ================================================================ T79: anahtarlama düğümünden toprağa ters duran diyot
+/** Diyodun uçları: önce simgedeki adlardan; ad yoksa KiCad kılıf kuralından (1. uç katot). */
+function diyotUclari(c, so) {
+  const ak = c.anotKatot(so);
+  if (ak) return ak;
+  const l = c.ikiBacak(so);
+  if (!l || !/(^|:)D_/.test(so.kilif ?? '') || l.some((p) => sadeAd(p.ad) && sadeAd(p.ad) !== p.numara)) return null;
+  const K = l.find((p) => p.numara === '1'), A = l.find((p) => p.numara === '2');
+  return A && K ? { A, K } : null;
+}
+function dugumDiyodu(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'diyot') continue;
+    const ak = diyotUclari(c, so);
+    if (!ak?.A.hat || !ak.K.hat || !c.toprakMi(ak.K.hat)) continue;
+    const sw = uclar(c, ak.A.hat).find((p) => c.tur(p.so) === 'entegre' && DUGUM.test(sadeAd(p.ad)));
+    if (!sw || !uclar(c, ak.A.hat).some((p) => ['bobin', 'boncuk'].includes(c.tur(p.so)))) continue;
+    c.ekle({ kod: 'T79', duzey: DUZEY.HATA, guven: GUVEN.MUHTEMEL, baslik: 'Anahtarlama düğümündeki diyot ters', neden: `${so.ref} (${so.deger}) diyodunun anodu ${bacakAdi(sw)} hattında, katodu toprakta. Anahtar her açıldığında diyot beslemeyi doğrudan toprağa bağlar; diyot ya da düzenleyici yanar.`, duzeltme: 'Diyodu ters çevirin: katot anahtarlama hattına, anot toprağa bakmalı.', nerede: c.sembolKonumu(so), konum: `${sayfaAdi(so.ornek)} · ${so.ref}`, parca: so.ref });
+  }
+}
+
+// ================================================================ T80: Qwiic / STEMMA QT yuvasının uç sırası
+function i2cYuvasi(c) {
+  for (const so of c.bilesenler) {
+    if (!/QWIIC|STEMMA[-_ ]?QT/i.test(`${kimlik(so)} ${so.kilif ?? ''}`) || !['baglanti', 'bilinmiyor'].includes(c.tur(so))) continue;
+    const u = (n) => c.tumBacaklar(so).find((p) => p.numara === String(n)), l = [1, 2, 3, 4].map(u);
+    if (l.some((p) => !p?.hat) || c.toprakMi(l[0].hat) || !c.toprakMi(l[3].hat)) continue;
+    bacakYaz(c, l[0], { kod: 'T80', duzey: DUZEY.UYARI, baslik: 'Qwiic / STEMMA QT yuvasının uçları ters sırada', neden: `${so.ref} yuvasında toprak 4. uçta, 1. uçta ise "${hatGorunenAd(l[0].hat.ad)}" var. Bu yuvanın sırası 1 = toprak, 2 = 3,3 V, 3 = SDA, 4 = SCL'dir. Hazır kablo takılınca besleme ters gider, takılan parça bozulabilir.`, duzeltme: 'Uçları 1 = toprak, 2 = 3,3 V, 3 = SDA, 4 = SCL olacak biçimde bağlayın. Kılıfı kendiniz çizdiyseniz ve uçları tersten numaraladıysanız bu uyarıyı yok sayın.', kaynak: 'SparkFun Qwiic belirtimi: GND / 3,3 V / SDA / SCL sırası.' });
+  }
+}
+
+// ================================================================ T81: iki bacak, adları birbirinin karşıtı olan hatlara çapraz bağlı
+const CAPRAZ = [
+  { a: /^(USB_?)?(D\+|DP)\d*$/, b: /^(USB_?)?(D-|DM|DN)\d*$/, hatA: /(^|[_\-. ])U?D(\+|P)\d*$/, hatB: /(^|[_\-. ])U?D(-|M|N)\d*$/, ne: 'USB D+ ve D−', kot: 'USB bağlantısı hiç kurulmaz' },
+  { a: /^(SCLK|SCK|CLK)$/, b: /^N?(CS|SS)N?(\/SHDN)?$/, hatA: /(^|_)(SCLK|SCK|CLK)$/, hatB: /(^|_)N?(CS|SS)N?\d*$/, ne: 'SPI saat ve seçme', kot: 'parça hiç yanıt vermez' },
+];
+function karsitAdliHat(c) {
+  for (const so of c.bilesenler) {
+    if (!['entegre', 'baglanti'].includes(c.tur(so))) continue;
+    const bl = c.tumBacaklar(so);
+    for (const k of CAPRAZ) {
+      const A = bl.filter((p) => p.hat && k.a.test(sadeAd(p.ad))), B = bl.filter((p) => p.hat && k.b.test(sadeAd(p.ad)));
+      if (!A.length || !B.length || !A.every((p) => k.hatB.test(sonAd(p.hat)) && !k.hatA.test(sonAd(p.hat))) || !B.every((p) => k.hatA.test(sonAd(p.hat)) && !k.hatB.test(sonAd(p.hat)))) continue;
+      bacakYaz(c, A[0], { kod: 'T81', duzey: DUZEY.UYARI, baslik: `${k.ne} hatları yer değiştirmiş görünüyor`, neden: `${bacakAdi(A[0])} "${hatGorunenAd(A[0].hat.ad)}" hattında, ${bacakAdi(B[0])} "${hatGorunenAd(B[0].hat.ad)}" hattında. Hat adları bacakların göreviyle çapraz; bağlantı böyleyse ${k.kot}.`, duzeltme: 'İki hattı bu parçada yer değiştirin. Bilerek çaprazlandıysa hat adlarını düzeltin.' });
+    }
+  }
+}
+
+// ================================================================ T82: STM32'nin analog başvuru bacağı boşta
+function basvuruUclari(c) {
+  for (const so of c.bilesenler) {
+    if (c.tur(so) !== 'entegre' || !/STM32[FGHL]\d/i.test(kimlik(so)) || /NUCLEO|DISCO|PILL/i.test(kimlik(so))) continue;
+    const l = bul(c, so, /^VREF[+-]$/).filter((p) => !p.hat || uclar(c, p.hat).length < 2);
+    if (l.length) bacakYaz(c, l[0], { kod: 'T82', duzey: DUZEY.UYARI, baslik: 'Denetleyicinin analog başvuru bacağı boşta', neden: `${so.ref} parçasında ${l.map((p) => sadeAd(p.ad)).join(' ve ')} bağlı değil. Analog ölçüm bu bacaklardaki gerilime göre yapılır; boşta kalırsa ölçülen değerler anlamsız olur.`, duzeltme: 'VREF+ bacağını VDDA hattına (ya da başvuru kaynağına), VREF− bacağını analog toprağa bağlayın. Analog ölçüm hiç kullanılmıyorsa da üretici belgesindeki bağlantıyı yapın.', kaynak: 'ST AN4488 (STM32F4) ve AN4938 (STM32H7) donanım kılavuzları, analog besleme bölümleri.' });
+  }
+}
+
+return { tasarimAileKurallari };
+})();
+
 // ===== src/kitaplik_esle.mjs
 __m["src/kitaplik_esle.mjs"] = (function () {
 // Şemadaki parçayı KiCad kitaplığındaki kayıtla eşleştirir ve bacaklarını karşılaştırır.
@@ -8604,6 +9005,7 @@ __m["src/kurallar_tasarim.mjs"] = (function () {
 // Bu kurallar parça türünü ve gerilimleri ADLARDAN çıkarır; bu yüzden çoğu "Muhtemel" güvenle bildirilir.
 const { tarihYaz } = __m["src/kitaplik.mjs"];
 const { tasarimAyarKurallari } = __m["src/kurallar_tasarim_ayar.mjs"];
+const { tasarimAileKurallari } = __m["src/kurallar_tasarim_aile.mjs"];
 const { kitaplikKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { simgeKurallari } = __m["src/kurallar_simge.mjs"];
 const { bulgu, DUZEY, GUVEN, sayfaAdi, bacakAdi, hatGorunenAd } = __m["src/bulgu.mjs"];
@@ -8634,7 +9036,13 @@ function tasarimKurallari(b, kitaplik = null) {
 
   // ---- önbellekler
   const turOnbellek = new Map();
-  const tur = (so) => { let t = turOnbellek.get(so); if (t === undefined) { t = parcaTuru(so); turOnbellek.set(so, t); } return t; };
+  /** Bağlı olduğu devre de takılmayacaksa (seçenekli bölüm) parça o devreye göre değerlendirilir. */
+  const takilmayanBlokta = (so) => [...(b.bilesenler.get(so.ref)?.bacaklar.values() ?? [])].some(([p]) => {
+    const oteki = p.hat && !rayMi(p.hat) ? p.hat.bacaklar.filter((q) => gercek(q) && !['direnc', 'kondansator', 'testnoktasi'].includes(parcaTuru(q.so))) : [];
+    return oteki.length > 0 && oteki.every((q) => q.so.sembol.dnp);
+  });
+  /** "Takılmayacak" (DNP) işaretli direnç ve kondansatör devrede yoktur: gereken parçanın yerine sayılmaz. */
+  const tur = (so) => { let t = turOnbellek.get(so); if (t === undefined) { t = parcaTuru(so); if ((t === 'direnc' || t === 'kondansator') && so.sembol.dnp && !takilmayanBlokta(so)) t = 'takilmaz'; turOnbellek.set(so, t); } return t; };
   const gerilimOnbellek = new Map();
   /** Hattın adından okunan gerilimi (yoksa null). */
   const gerilim = (hat) => {
@@ -8815,7 +9223,7 @@ function tasarimKurallari(b, kitaplik = null) {
   const sinirAsan = tasarimEkKurallari({
     b, ekle, tur, gerilim, rayMi, toprakMi, gercek, karsiBacak, ikiBacak, anotKatot, bilesenler, tumBacaklar, konumu, sembolKonumu, vY, kapsam,
     regulatorGerilimi: (so) => { const k = `${so.deger} ${so.sembol.libId.split(':').pop()}`; return REG.test(k) && !/ADJ|LM317|LM337/i.test(k) ? degerdenGerilim(so.deger) : null; },
-    genisBaglam: tasarimAyarKurallari,
+    genisBaglam: (cc) => { tasarimAyarKurallari(cc); tasarimAileKurallari(cc); },
   });
 
   tasarimDevreKurallari({ b, ekle, tur, gerilim, rayMi, toprakMi, gercek, karsiBacak, anotKatot, bilesenler, tumBacaklar, konumu, vY });
@@ -9191,7 +9599,7 @@ const { tasarimKurallari } = __m["src/kurallar_tasarim.mjs"];
 const { eksikBacakKurallari, ozelKilifKurallari } = __m["src/kurallar_kitaplik.mjs"];
 const { bulgulariSirala, KOMUT } = __m["src/bulgu.mjs"];
 
-const SURUM = '2.4.2';
+const SURUM = '2.5.0';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
