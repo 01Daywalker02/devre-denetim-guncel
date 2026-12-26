@@ -47,6 +47,13 @@ button,input,select,textarea{font:inherit;color:inherit} [hidden]{display:none!i
 .ac-baslik{flex-basis:100%;font-weight:650}
 .ac{flex-basis:100%;border:1.5px dashed var(--vurgu);background:var(--yuzey);padding:14px}
 #dosyalar{border:1.5px solid var(--murekkep);background:var(--yuzey);padding:12px;margin-block:12px;display:grid;gap:8px} #dosyalar[hidden]{display:none}
+#yol-form{display:flex;gap:6px;flex-wrap:wrap} #yol-ara{min-width:0;width:22ch} .yol-ipucu{color:var(--soluk);font-size:13px}
+#yol{border:1.5px solid var(--murekkep);border-top:0;background:var(--yuzey);padding:12px;display:grid;gap:8px} #yol[hidden]{display:none}
+#yol h3{font-size:17px;font-weight:750;overflow-wrap:anywhere} #yol summary{cursor:pointer;font-weight:650;padding-block:6px} #yol p{max-width:80ch}
+.yol-bas{display:flex;gap:10px;justify-content:space-between;align-items:start} .yol-bas .dugme{flex:none}
+#yol .yol-uclar{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;max-height:38vh;overflow:auto} #yol .yol-komsu{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:4px}
+#yol .yol-adim{margin:0;padding-left:22px} .yol-sonuc{font-weight:700} .yol-uyari{border-left:5px solid var(--uyari);padding-left:10px} .yol-olc{border-left:5px solid var(--vurgu);padding-left:10px}
+#yol .yol-guc{list-style:none;counter-reset:y;margin:0;padding:0;display:grid;gap:8px} .yol-guc li{counter-increment:y;position:relative;padding-left:36px} .yol-guc li::before{content:counter(y);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:13px;background:var(--r);color:#fff;font-weight:700;text-align:center;line-height:26px;text-shadow:0 0 2px #000}
 #dosyalar h2{font-size:18px;font-weight:750;font-stretch:88%} #dosyalar summary{cursor:pointer;font-weight:700;padding-block:6px}
 #dosyalar details[data-tur="acilamadi"]{border-left:5px solid var(--hata);padding-left:10px} #dosyalar details[data-tur="acildi"]{border-left:5px solid var(--vurgu);padding-left:10px} #dosyalar details[data-tur="disi"]{border-left:5px solid var(--cizgi);padding-left:10px}
 #dosyalar ul{list-style:none;margin:0;padding:0;display:grid;gap:4px} #dosyalar details>div{max-height:46vh;overflow:auto} #dosyalar h3{font-size:14px;font-weight:650;margin:8px 0 2px}
@@ -231,7 +238,13 @@ body.birakilacak::after{content:"Proje klasörünü ya da dosyalarını buraya b
         <button type="button" class="dugme ince" id="uzaklas" aria-label="Uzaklaştır">Uzaklaştır</button>
         <button type="button" class="dugme ince" id="sigdir">Tümünü göster</button>
       </div>
+      <div class="cizim-arac" id="yol-arac" hidden>
+        <select id="guc-sec" aria-label="Gerilimin yolu"></select>
+        <form id="yol-form"><input type="search" id="yol-ara" list="yol-adlar" placeholder="Parça ya da hat: U3, GND" aria-label="Kartta parça ya da hat ara" autocomplete="off"><datalist id="yol-adlar"></datalist><button type="submit" class="dugme ince">Kartta göster</button></form>
+        <span class="yol-ipucu">Kartta bir bacağa ya da ize dokunun: gittiği yol yanar.</span>
+      </div>
       <canvas id="tuval" aria-label="Şema ya da kart çizimi; bulguların yeri halkayla işaretlidir"></canvas>
+      <div id="yol" hidden aria-live="polite"></div>
       <p id="cizim-bos" class="bos" hidden>Çizilecek şema ya da kart yok.</p>
       <p class="cizim-not">Halkalar bulguların yerini gösterir; bir halkaya dokununca o bulgu açılır. Sürükleyerek kaydırın, tekerlekle ya da iki parmakla yakınlaştırın. Çizim yer göstermek içindir, kendi programınızdaki görünümle birebir aynı değildir.</p>
     </div>
@@ -12738,7 +12751,7 @@ const { yazilimDenetle } = __m["src/yazilim/kurallar_yazilim.mjs"];
 const { pdfDenetle } = __m["src/pdf/kurallar_pdf.mjs"];
 const { listeDenetle } = __m["src/liste/kurallar_liste.mjs"];
 
-const SURUM = '3.1.0';
+const SURUM = '3.2.0';
 
 /** Denetimin eksik kaldığını gösteren durumlar: okunamayan ya da bulunamayan dosya, tanımı olmayan simge. */
 const EKSIK_KODLARI = new Set(['SEMA_OKUNAMADI', 'KOK_YOK', 'ALT_SAYFA_YOK', 'SAYFA_DONGUSU', 'KUTUPHANE_YOK', 'PRO_BOZUK']);
@@ -18887,7 +18900,7 @@ function kartSahnesi(sonuc) {
       const kat = ucKatmanlari(kart, u);
       const delikli = u.tur === 'thru_hole' || u.tur === 'np_thru_hole';
       s.uclar.push({ x: u.x, y: u.y, aci: u.aci, en: u.en, boy: u.boy, bicim: u.bicim, oran: u.yuvarlakOran ?? 0.25, ox: u.ofsetX ?? 0, oy: u.ofsetY ?? 0, delikEn: u.delikEn ?? u.delik ?? 0, delikBoy: u.delikBoy ?? u.delik ?? 0,
-        delikli, bakirsiz: u.tur === 'np_thru_hole', ust: kat.includes('F.Cu'), alt: kat.includes('B.Cu'), numara: u.numara });
+        delikli, kaynak: u, bakirsiz: u.tur === 'np_thru_hole', ust: kat.includes('F.Cu'), alt: kat.includes('B.Cu'), numara: u.numara });
       s.kutu.ekle(u.x - u.en / 2, u.y - u.boy / 2); s.kutu.ekle(u.x + u.en / 2, u.y + u.boy / 2);
     }
     if (k.ref && !k.ref.startsWith('#') && k.uclar.length) {
@@ -18909,6 +18922,8 @@ class Cizim {
     this.tuval = tuval; this.renk = renk; this.sahne = null; this.isaretler = [];
     this.mx = 0; this.my = 0; this.olcek = 4; this.katman = { ust: true, alt: true, ic: true };
     this.secildi = () => {};
+    this.dokunuldu = () => {};    // karttaki boş yere dokununca: (x mm, y mm, pay mm)
+    this.vurgu = null;            // yol gösterme: { yollar, gecisler, dolgular, uclar, cizgiler, etiketler }
     this._beklenen = 0;
     this._parmaklar = new Map(); this._surukleme = 0;
     const t = tuval;
@@ -18972,6 +18987,15 @@ class Cizim {
     this.ciz();
   }
 
+  /** Verilen noktaların hepsini gösterecek kadar yaklaşır. */
+  sigdir(noktalar) {
+    const { w, h } = this._boyut(), x = noktalar.map((n) => n[0]), y = noktalar.map((n) => n[1]);
+    const x1 = Math.min(...x), x2 = Math.max(...x), y1 = Math.min(...y), y2 = Math.max(...y);
+    this.mx = (x1 + x2) / 2; this.my = (y1 + y2) / 2;
+    this.olcek = Math.min(40, (w - 80) / Math.max(1, x2 - x1), (h - 80) / Math.max(1, y2 - y1));
+    this.ciz();
+  }
+
   yakinlastir(kat) { const { w, h } = this._boyut(); this._yakinlas(kat, w / 2, h / 2); }
 
   _yakinlas(kat, px, py, ciz = true) {
@@ -18986,12 +19010,13 @@ class Cizim {
   _tikla(px, py) {
     const { w, h } = this._boyut();
     let en = null, enUz = 18;
-    for (const i of this.isaretler) {
+    for (const i of this.vurgu ? [] : this.isaretler) {
       const sx = (i.x - this.mx) * this.olcek + w / 2, sy = (i.y - this.my) * this.olcek + h / 2;
       const d = Math.hypot(sx - px, sy - py);
       if (d < enUz) { enUz = d; en = i; }
     }
     if (en) this.secildi(en.no);
+    else if (this.sahne?.tur === 'kart') this.dokunuldu(this.mx + (px - w / 2) / this.olcek, this.my + (py - h / 2) / this.olcek, 10 / this.olcek);
   }
 
   ciz() {
@@ -19070,6 +19095,7 @@ class Cizim {
       for (const p of s.kenar) { c.moveTo(p[0], p[1]); c.lineTo(p[2], p[3]); }
       c.stroke();
     }
+    if (this.vurgu && s.tur === 'kart') this._vurguCiz(c, w, h, px, s);
     // Metinler (ekran koordinatında, okunur boyuttaysa)
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     const X = (x) => (x - this.mx) * o + w / 2, Y = (y) => (y - this.my) * o + h / 2;
@@ -19087,6 +19113,7 @@ class Cizim {
       if (m.dikey) { c.save(); c.translate(x, y); c.rotate(-Math.PI / 2); if (m.ters) c.textAlign = c.textAlign === 'left' ? 'right' : 'left'; c.fillText(m.s, 0, (m.alt ?? 0) * o); c.restore(); }
       else c.fillText(m.s, x, y + (m.alt ?? 0) * o);
     }
+    if (this.vurgu && s.tur === 'kart') { this._etiketCiz(c, X, Y, yazi); return; }
     // Bulgu işaretleri
     const renkDuzey = { hata: this.renk('--hata'), uyari: this.renk('--uyari'), oneri: this.renk('--oneri') };
     const sirali = [...this.isaretler].sort((a, b) => (a.secili ? 1 : 0) - (b.secili ? 1 : 0));
@@ -19104,9 +19131,536 @@ class Cizim {
       }
     }
   }
+  /** Kartı soldurup yalnız vurgulanan bakırı parlak çizer (mm koordinatında). */
+  _vurguCiz(c, w, h, px, s) {
+    const v = this.vurgu, kat = { ust: this.renk('--kat-ust'), alt: this.renk('--kat-alt'), ic: this.renk('--kat-ic') }, zemin = this.renk('--cizim-zemin');
+    c.fillStyle = zemin; c.globalAlpha = 0.78; c.fillRect(this.mx - (w / 2) * px, this.my - (h / 2) * px, w * px, h * px); c.globalAlpha = 1;
+    for (const ob of ['alt', 'ic', 'ust']) {
+      if (!this.katman[ob]) continue;
+      for (const f of v.dolgular) { if (f.o !== ob) continue; c.fillStyle = f.renk ?? kat[ob]; c.globalAlpha = 0.25 * f.soluk; c.beginPath(); f.noktalar.forEach((n, i) => (i ? c.lineTo(n[0], n[1]) : c.moveTo(n[0], n[1]))); c.closePath(); c.fill(); }
+      for (const { o, iz, en, renk, soluk } of v.yollar) {
+        if (o !== ob) continue;
+        c.globalAlpha = soluk; c.strokeStyle = renk ?? kat[ob]; c.lineWidth = Math.max(en, 2 * px); c.beginPath();
+        if (iz.yay) c.arc(iz.yay.cx, iz.yay.cy, iz.yay.R, iz.yay.a0, iz.yay.a0 + iz.yay.sure, iz.yay.sure < 0); else { c.moveTo(iz.x1, iz.y1); c.lineTo(iz.x2, iz.y2); }
+        c.stroke();
+      }
+      c.globalAlpha = 1;
+    }
+    for (const g of v.gecisler) { c.fillStyle = g.renk ?? this.renk('--kat-uc'); c.beginPath(); c.arc(g.x, g.y, Math.max(g.r, 2 * px), 0, 7); c.fill(); c.fillStyle = zemin; c.beginPath(); c.arc(g.x, g.y, g.d, 0, 7); c.fill(); }
+    for (const u of s.uclar) {
+      if (!v.uclar.has(u.kaynak) || !((u.ust && this.katman.ust) || (u.alt && this.katman.alt) || (u.delikli && this.katman.ic))) continue;
+      c.save(); c.translate(u.x, u.y); if (u.aci) c.rotate(-u.aci * RAD);
+      c.fillStyle = v.uclar.get(u.kaynak) ?? (u.delikli ? this.renk('--kat-uc') : u.ust ? kat.ust : kat.alt);
+      const en = Math.max(u.en, 3 * px), boy = Math.max(u.boy, 3 * px), yari = Math.min(en, boy) / 2;
+      c.beginPath(); if (c.roundRect) c.roundRect(u.ox - en / 2, u.oy - boy / 2, en, boy, u.bicim === 'rect' ? 0 : u.bicim === 'roundrect' ? yari * 0.5 : yari); else c.rect(u.ox - en / 2, u.oy - boy / 2, en, boy);
+      c.fill();
+      if (u.delikli && u.delikEn > 0) { c.fillStyle = zemin; c.beginPath(); c.arc(0, 0, Math.min(u.delikEn, u.delikBoy) / 2, 0, 7); c.fill(); }
+      c.restore();
+    }
+    // İki bacak arasındaki yol en üstte, çevresi zemin renginde
+    for (const [renk, ek] of [[zemin, 4], [null, 0]]) for (const l of v.cizgiler) {
+      if (!this.katman[l.o]) continue;
+      c.strokeStyle = renk ?? l.renk; c.lineWidth = Math.max(l.en, 3 * px) + ek * px; c.setLineDash(l.kesik && !ek ? [6 * px, 6 * px] : []);
+      c.beginPath(); l.noktalar.forEach((n, i) => (i ? c.lineTo(n[0], n[1]) : c.moveTo(n[0], n[1]))); c.stroke();
+    }
+    c.setLineDash([]);
+    c.strokeStyle = this.renk('--kat-kenar'); c.globalAlpha = 0.6; c.lineWidth = Math.max(0.15, 1.5 * px); c.beginPath();
+    for (const p of s.kenar) { c.moveTo(p[0], p[1]); c.lineTo(p[2], p[3]); }
+    c.stroke(); c.globalAlpha = 1;
+  }
+
+  _etiketCiz(c, X, Y, yazi) {
+    c.font = `700 14px ${yazi}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const dolu = [];
+    for (const e of this.vurgu.etiketler) {
+      const x = X(e.x), en = Math.max(22, c.measureText(e.s).width + 12); let y = Y(e.y) - 22;
+      while (dolu.some((d) => Math.abs(d[0] - x) < (d[2] + en) / 2 && Math.abs(d[1] - y) < 24)) y -= 25;   // üst üste gelen numara yukarı kayar
+      dolu.push([x, y, en]);
+      c.strokeStyle = e.renk; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y + 11); c.lineTo(x, Y(e.y)); c.stroke();
+      c.fillStyle = e.renk; c.strokeStyle = this.renk('--cizim-zemin'); c.beginPath(); if (c.roundRect) c.roundRect(x - en / 2, y - 11, en, 22, 11); else c.rect(x - en / 2, y - 11, en, 22); c.fill(); c.stroke();
+      c.fillStyle = '#fff'; c.strokeStyle = 'rgba(0,0,0,.55)'; c.lineWidth = 2.5; c.strokeText(e.s, x, y + 1); c.fillText(e.s, x, y + 1);
+    }
+  }
 }
 
 return { semaSahnesi, kartSahnesi, Cizim };
+})();
+
+// ===== src/yol/kart_yolu.mjs
+__m["src/yol/kart_yolu.mjs"] = (function () {
+// Karttaki bakırı izler: dokunulan yerdeki hat, iki bacak arasındaki yol, uzunluğu, katman değişimleri ve yanındaki hatlar.
+const { sekilAciklik } = __m["src/geometri.mjs"];
+
+const DEGME = 0.001;            // mm: iki bakır bundan yakınsa birbirine değiyordur (kart denetimiyle aynı)
+const ADIM_BEDELI = 1e-6;       // eşit uzunluktaki yollardan az parçalı olanı seçtirir
+const KOMSU_SINIRI = 0.5;  // mm: bundan yakın başka hatlar "yanında" sayılır
+
+const uz = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const izBoyu = (iz) => (iz.yay ? Math.abs(iz.yay.sure) * iz.yay.R : Math.hypot(iz.x2 - iz.x1, iz.y2 - iz.y1));
+/** İzin başından t mm ötedeki nokta. */
+function izNoktasi(iz, t) {
+  const L = izBoyu(iz), o = L ? Math.min(1, Math.max(0, t / L)) : 0;
+  if (iz.yay) { const a = iz.yay.a0 + iz.yay.sure * o; return [iz.yay.cx + iz.yay.R * Math.cos(a), iz.yay.cy + iz.yay.R * Math.sin(a)]; }
+  return [iz.x1 + (iz.x2 - iz.x1) * o, iz.y1 + (iz.y2 - iz.y1) * o];
+}
+/** Noktanın iz üzerindeki izdüşümü (başından mm). */
+function izdusum(iz, [x, y]) {
+  const L = izBoyu(iz); if (!L) return 0;
+  if (iz.yay) {
+    const { cx, cy, a0, sure } = iz.yay, yon = Math.sign(sure) || 1, tur = 2 * Math.PI;
+    const f = ((((Math.atan2(y - cy, x - cx) - a0) * yon) % tur) + tur) % tur;
+    if (f <= Math.abs(sure)) return f * iz.yay.R;
+    return uz([x, y], izNoktasi(iz, 0)) <= uz([x, y], izNoktasi(iz, L)) ? 0 : L;
+  }
+  return Math.min(1, Math.max(0, ((x - iz.x1) * (iz.x2 - iz.x1) + (y - iz.y1) * (iz.y2 - iz.y1)) / (L * L))) * L;
+}
+/** İzin t1–t2 arasındaki parçası, çizilecek noktalar olarak. */
+function izParcasi(iz, t1, t2) {
+  if (!iz.yay) return [izNoktasi(iz, t1), izNoktasi(iz, t2)];
+  const n = Math.max(2, Math.ceil(Math.abs(t2 - t1) / Math.max(0.05, iz.yay.R * 0.1)));
+  return Array.from({ length: n + 1 }, (_, i) => izNoktasi(iz, t1 + ((t2 - t1) * i) / n));
+}
+/** Değen iki izin buluştuğu nokta: birinin ucu ötekine değiyorsa o uç, yoksa kesişme yeri. */
+function izlerinNoktasi(a, b) {
+  let en = null;
+  for (const [p, q] of [[a, b], [b, a]]) for (const t of [0, izBoyu(p)]) { const n = izNoktasi(p, t), d = uz(n, izNoktasi(q, izdusum(q, n))); if (!en || d < en.d - 1e-9) en = { d, n }; }
+  if (en.d <= (a.en + b.en) / 2 && !(en.d > 1e-6 && !a.yay && !b.yay && kesisim(a, b))) return en.n;
+  return (!a.yay && !b.yay && kesisim(a, b)) || en.n;
+}
+function kesisim(a, b) {
+  const d = (a.x2 - a.x1) * (b.y2 - b.y1) - (a.y2 - a.y1) * (b.x2 - b.x1); if (Math.abs(d) < 1e-9) return null;
+  const t = ((b.x1 - a.x1) * (b.y2 - b.y1) - (b.y1 - a.y1) * (b.x2 - b.x1)) / d, u = ((b.x1 - a.x1) * (a.y2 - a.y1) - (b.y1 - a.y1) * (a.x2 - a.x1)) / d;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [a.x1 + t * (a.x2 - a.x1), a.y1 + t * (a.y2 - a.y1)] : null;
+}
+
+class KartYolu {
+  /** @param {object} kart kartOku() çıktısı @param {object} ic kartKurallari().ic */
+  constructor(kart, ic) {
+    this.kart = kart; this.ic = ic; this.hatlar = new Map(); this._ag = new Map();
+    const al = (h) => { let e = this.hatlar.get(h); if (!e) this.hatlar.set(h, e = { ad: h, ogeler: [], dolgular: [], uclar: [] }); return e; };
+    for (const o of ic.ogeler) if (o.hat && o.sekil) al(o.hat).ogeler.push(o);
+    for (const f of ic.dolgular) if (f.b.hat) al(f.b.hat).dolgular.push(f);
+    for (const k of kart.kiliflar) for (const u of k.uclar) if (u.hat && u.ogeler?.some((o) => o.sekil)) al(u.hat).uclar.push(u);
+  }
+
+  /** Hattın toplamları. */
+  ozet(hat) {
+    const e = this.hatlar.get(hat); if (!e) return null;
+    const izler = new Set(), gecisler = new Set(), katman = new Map();
+    for (const o of e.ogeler) if (o.tip === 'iz') izler.add(o.kimlik); else if (o.tip === 'gecis') gecisler.add(o.kimlik);
+    let boy = 0; for (const t of izler) { const L = izBoyu(t); boy += L; katman.set(t.katman, (katman.get(t.katman) ?? 0) + L); }
+    return { hat, boy, iz: izler.size, gecis: gecisler.size, uc: e.uclar.length, dolgu: [...new Set(e.dolgular.map((f) => f.katman))], katman: [...katman], enDar: izler.size ? Math.min(...[...izler].map((t) => t.en)) : null };
+  }
+
+  /**
+   * Noktadaki bakır. Önce bacak, sonra geçiş, iz ve dolgu aranır.
+   * @param {(katman: string) => boolean} gorunur
+   */
+  bul(x, y, pay = 0.3, gorunur = () => true) {
+    const S = { pts: [[x, y]], r: 0 }, SIRA = { uc: 0, gecis: 1, iz: 2, cizim: 2 }; let en = null;
+    for (const [katman, g] of this.ic.izgaralar) {
+      if (!gorunur(katman)) continue;
+      for (const o of g.yakin([x, y, x, y], pay)) {
+        if (!o.sekil || !o.hat) continue;
+        const d = Math.max(0, sekilAciklik(S, o.sekil)); if (d > pay) continue;
+        const puan = d + SIRA[o.tip] * 0.25 * pay;   // hemen altındaki iz, uzaktaki bacağa yeğlenir
+        if (!en || puan < en.puan) en = { puan, tip: o.tip, hat: o.hat, katman, uc: o.tip === 'uc' ? o.kimlik : null };
+      }
+    }
+    if (en) return en;
+    for (const f of this.ic.dolgular) if (f.b.hat && gorunur(f.katman) && f.dizin.icindeMi(x, y)) return { tip: 'dolgu', hat: f.b.hat, katman: f.katman, uc: null };
+    return null;
+  }
+
+  /** Hattın bakır ağı: her öğenin (kimlik) komşuları ve değme noktaları. */
+  _agKur(hat) {
+    let ag = this._ag.get(hat); if (ag) return ag;
+    const e = this.hatlar.get(hat), kume = new Set(e.ogeler); ag = new Map();
+    const al = (k, tip) => { let d = ag.get(k); if (!d) ag.set(k, d = { k, tip, deg: [] }); return d; };
+    const bagla = (a, b, n) => { a.deg.push({ d: b, n }); b.deg.push({ d: a, n }); };
+    const bakilan = new Set();
+    for (const o of e.ogeler) {
+      const a = al(o.kimlik, o.tip);
+      for (const p of this.ic.izgaralar.get(o.katman).yakin(o.kutu, DEGME)) {
+        if (p.id <= o.id || !kume.has(p) || p.kimlik === o.kimlik || sekilAciklik(o.sekil, p.sekil) > DEGME) continue;
+        const cift = `${o.kimlik.kno}|${p.kimlik.kno}`; if (bakilan.has(cift)) continue; bakilan.add(cift);
+        const m = o.kimlik, q = p.kimlik;
+        bagla(a, al(q, p.tip), o.tip === 'iz' && p.tip === 'iz' ? izlerinNoktasi(m, q) : o.tip === 'iz' ? izNoktasi(m, izdusum(m, [p.x, p.y])) : p.tip === 'iz' ? izNoktasi(q, izdusum(q, [o.x, o.y])) : [(o.x + p.x) / 2, (o.y + p.y) / 2]);
+      }
+    }
+    for (const f of e.dolgular) {
+      const a = al(f, 'dolgu'), gorulen = new Set();
+      for (const o of this.ic.izgaralar.get(f.katman).yakin(f.dizin.kutu, 0)) { if (!kume.has(o) || gorulen.has(o.kimlik) || f.dizin.aciklik(o.sekil) > DEGME) continue; gorulen.add(o.kimlik); bagla(a, al(o.kimlik, o.tip), [o.x, o.y]); }
+    }
+    // Aynı hattın aynı katmanda birbirine değen dolguları (komşu bölgeler) tek bakırdır.
+    for (let i = 0; i < e.dolgular.length; i++) for (let j = i + 1; j < e.dolgular.length; j++) {
+      const f = e.dolgular[i], g = e.dolgular[j]; if (f.katman !== g.katman) continue;
+      const n = dolgularinYeri(f.dizin, g.dizin); if (n) bagla(al(f, 'dolgu'), al(g, 'dolgu'), n);
+    }
+    this._ag.set(hat, ag); return ag;
+  }
+
+  /**
+   * Bir bacaktan hattın bütün bakırına en kısa yollar. Durum: (öğe, girildiği nokta); iz ve dolguda noktalar arası uzaklık eklenir.
+   * @returns {Map<object, {boy: number, dolguBoyu: number, onceki: object|null}>} bacak -> yolun son durumu
+   */
+  yollar(hat, bas) {
+    const ag = this._agKur(hat), ilk = ag.get(bas), sonuc = new Map(); if (!ilk) return sonuc;
+    const anahtar = (d, n) => (d.tip === 'iz' || d.tip === 'dolgu' ? `${n[0].toFixed(4)},${n[1].toFixed(4)}` : '');
+    const biten = new Map(), kuyruk = new Yigin(); kuyruk.ekle(0, { d: ilk, n: [bas.x, bas.y], boy: 0, dolguBoyu: 0, onceki: null });
+    for (let s; (s = kuyruk.al());) {
+      const [m, z] = s, a = anahtar(z.d, z.n); let g = biten.get(z.d); if (!g) biten.set(z.d, g = new Set());
+      if (g.has(a) || (z.d.tip === 'dolgu' && g.size)) continue; g.add(a);
+      if (z.d.tip === 'uc' && !sonuc.has(z.d.k)) sonuc.set(z.d.k, z);
+      for (const { d, n } of z.d.deg) {
+        const ek = z.d.tip === 'iz' ? Math.abs(izdusum(z.d.k, n) - izdusum(z.d.k, z.n)) : z.d.tip === 'dolgu' ? uz(z.n, n) : 0;
+        if (!biten.get(d)?.has(anahtar(d, n))) kuyruk.ekle(m + ek + ADIM_BEDELI, { d, n, boy: z.boy + (z.d.tip === 'iz' ? ek : 0), dolguBoyu: z.dolguBoyu + (z.d.tip === 'dolgu' ? ek : 0), onceki: z });
+      }
+    }
+    return sonuc;
+  }
+
+  /** yollar() çıktısındaki bir bacağa giden yolun adımları: iz parçaları, geçişler, dolgular. */
+  adimlar(son) {
+    const l = []; for (let z = son; z; z = z.onceki) l.unshift(z);
+    const adimlar = []; const ekle = (a) => { const o = adimlar[adimlar.length - 1]; if (a.tip === 'iz' && o?.tip === 'iz' && o.katman === a.katman) { o.boy += a.boy; o.enDar = Math.min(o.enDar, a.enDar); o.parcalar.push(...a.parcalar); } else adimlar.push(a); };
+    for (let i = 0; i < l.length; i++) {
+      const z = l[i], cik = l[i + 1]?.n ?? null, k = z.d.k;
+      if (z.d.tip === 'iz' && cik) { const t1 = izdusum(k, z.n), t2 = izdusum(k, cik); if (Math.abs(t2 - t1) > 1e-6) ekle({ tip: 'iz', katman: k.katman, boy: Math.abs(t2 - t1), enDar: k.en, parcalar: [{ en: k.en, noktalar: izParcasi(k, t1, t2), iz: k }] }); }
+      else if (z.d.tip === 'gecis') ekle({ tip: 'gecis', x: k.x, y: k.y, cap: k.cap, delik: k.delik });
+      else if (z.d.tip === 'dolgu' && cik) ekle({ tip: 'dolgu', katman: k.katman, boy: uz(z.n, cik), noktalar: [z.n, cik] });
+      else if (z.d.tip === 'uc') ekle({ tip: 'uc', uc: k });
+    }
+    // Aynı katmanda kalınan geçiş yol değiştirmez
+    return adimlar.map((a, i) => { if (a.tip !== 'gecis') return a; const kat = (yon) => { for (let j = i + yon; adimlar[j]; j += yon) if (adimlar[j].katman) return adimlar[j].katman; return null; }; return { ...a, once: kat(-1), sonra: kat(1) }; });
+  }
+
+  /**
+   * Verilen izlerin (yoksa bütün hattın) yanındaki ve üstünden/altından geçen başka hatlar.
+   * @returns {{yan: object[], capraz: object[]}} yakından uzağa
+   */
+  komsular(hat, izler = null) {
+    const e = this.hatlar.get(hat), yan = new Map(), capraz = new Map(), secilen = izler ? new Set(izler) : null;
+    for (const o of e?.ogeler ?? []) {
+      if (secilen ? !secilen.has(o.kimlik) : false) continue;
+      for (const [katman, g] of this.ic.izgaralar) {
+        const ayni = katman === o.katman; if (!ayni && o.tip !== 'iz') continue;
+        for (const p of g.yakin(o.kutu, ayni ? KOMSU_SINIRI : 0)) {
+          if (!p.sekil || !p.hat || p.hat === hat || (!ayni && p.tip !== 'iz')) continue;
+          const a = sekilAciklik(o.sekil, p.sekil), hedef = ayni ? yan : capraz; if (a > (ayni ? KOMSU_SINIRI : -DEGME)) continue;
+          const v = hedef.get(p.hat);
+          if (!v || a < v.aciklik) hedef.set(p.hat, { hat: p.hat, aciklik: a, katman, tip: p.tip, ad: p.tip === 'uc' ? p.ad : null, ...yakinYer(o, p) });
+        }
+      }
+    }
+    const sirala = (m) => [...m.values()].sort((a, b) => a.aciklik - b.aciklik);
+    return { yan: sirala(yan), capraz: sirala(capraz) };
+  }
+}
+/** İki dolgunun değdiği yer (yaklaşık: değen kenarın ortası); değmiyorsa null. */
+function dolgularinYeri(A, B) {
+  const [kucuk, buyuk] = A.pts.length <= B.pts.length ? [A, B] : [B, A], k = buyuk.kutu, pts = kucuk.pts;
+  if (kucuk.kutu[0] > k[2] + DEGME || kucuk.kutu[2] < k[0] - DEGME || kucuk.kutu[1] > k[3] + DEGME || kucuk.kutu[3] < k[1] - DEGME) return null;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    if (Math.max(p[0], q[0]) < k[0] - DEGME || Math.min(p[0], q[0]) > k[2] + DEGME || Math.max(p[1], q[1]) < k[1] - DEGME || Math.min(p[1], q[1]) > k[3] + DEGME) continue;
+    const deger = (m, n) => buyuk.aciklik({ pts: [m, n], r: 0 }, DEGME) <= DEGME; if (!deger(p, q)) continue;
+    // Kenarın yalnız bir yarısı değiyorsa o yarıya inilir; iki yarısı da değiyorsa ortası alınır.
+    let m = p, n = q;
+    for (let t = 0; t < 12; t++) { const o = [(m[0] + n[0]) / 2, (m[1] + n[1]) / 2], sol = deger(m, o), sag = deger(o, n); if (sol === sag) return o; if (sol) n = o; else m = o; }
+    return [(m[0] + n[0]) / 2, (m[1] + n[1]) / 2];
+  }
+  return null;
+}
+/** İki öğenin birbirine en yakın olduğu yer (yaklaşık). */
+function yakinYer(o, p) {
+  if (p.tip !== 'iz') return { x: p.x, y: p.y };
+  if (o.tip !== 'iz') { const n = izNoktasi(p.kimlik, izdusum(p.kimlik, [o.x, o.y])); return { x: n[0], y: n[1] }; }
+  const n = izlerinNoktasi(o.kimlik, p.kimlik); return { x: n[0], y: n[1] };
+}
+
+/** En küçüğü önce veren öncelik kuyruğu. */
+class Yigin {
+  constructor() { this.l = []; }
+  ekle(m, v) { const l = this.l; let i = l.push([m, v]) - 1; while (i) { const u = (i - 1) >> 1; if (l[u][0] <= l[i][0]) break; [l[u], l[i]] = [l[i], l[u]]; i = u; } }
+  al() {
+    const l = this.l; if (!l.length) return null; const ilk = l[0], son = l.pop();
+    if (l.length) { l[0] = son; for (let i = 0; ;) { let k = 2 * i + 1; if (k >= l.length) break; if (k + 1 < l.length && l[k + 1][0] < l[k][0]) k++; if (l[i][0] <= l[k][0]) break; [l[i], l[k]] = [l[k], l[i]]; i = k; } }
+    return ilk;
+  }
+}
+
+return { KOMSU_SINIRI, izParcasi, KartYolu };
+})();
+
+// ===== src/yol/guc_yolu.mjs
+__m["src/yol/guc_yolu.mjs"] = (function () {
+// Gerilimin yolu: girişten (bağlantı ucu, pil) başlayıp sigorta, diyot, regülatör gibi parçalardan geçerek beslenen entegrelere kadar.
+const { adindanGerilim } = __m["src/kurallar_elektrik.mjs"];
+const { parcaTuru, direncOku } = __m["src/parca_tani.mjs"];
+
+const CIKIS = /^[+-]?(VO|VOUT|OUT|OUTPUT|SW|LX|PH|VSYS|3V3|5V)[+-]?\d*$/i, GIRIS = /^\+?(VIN|PVIN|IN|VI|INPUT|VBAT|VS|VCC|VDD|AVIN)[+]?\d*$/i;
+const EN_BUYUK_SERI = 1;      // ohm: bundan küçük direnç besleme yolunun parçasıdır (akım ölçme direnci, 0 ohm)
+const EN_COK_ADIM = 12;
+/** Dışarıdan besleme alan uç: adından, değerinden ya da simgesinden anlaşılır. */
+const BESLEME_UCU = /usb|power|pwr|batar|batt?ery|pil(?![a-zçğıöşü])|ak[uü]|giri[sş]|input|besleme|barrel|jack|adapt|vbus|supply|şarj|charge/i;
+const YUK_UCU = /[cç][iı]k[iı][sş]|output|(^|[^a-z])out([^a-z]|$)|y[uü]k(?![a-zçğıöşü])|load|motor|pompa|pump|fan/i;
+/** Kartın dışındaki anahtarın takıldığı uç: gerilim bir bacağından çıkıp ötekinden döner. */
+const ANAHTAR_UCU = /anahtar|switch|şalter|salter/i;
+const topraktir = (h) => !h || adindanGerilim(h.ad) === 0;
+const yalin = (ad) => String(ad ?? '').replace(/\s/g, '');
+
+/**
+ * @param {ReturnType<import('../baglanti.mjs').baglantiCikar>} b
+ * @returns {{hat: string, gerilim: number|null, adimlar: {hat: string, gerilim: number|null, parca: object|null, giren: object|null, cikan: object, toprak: string|null, darbeli: boolean}[], bitis: object[]}[]}
+ *   toprak: ölçerken siyah ucun değeceği hat; darbeli: anahtarlamalı düzenleyicinin ucu, sabit gerilim okunmaz
+ *   adimlar: girişten beslenen hatta doğru; adimlar[i].parca o hattı besleyen parçadır (ilkinde bağlantı ucu ya da pil)
+ */
+function gucYollari(b) {
+  const turler = new Map(), tur = (so) => { let t = turler.get(so); if (t === undefined) turler.set(so, t = parcaTuru(so)); return t; };
+  const parcaBacaklari = new Map(), hatBacaklari = new Map();
+  for (const p of b.bacaklar) {
+    if (!p.so.netlisteGirer || !p.hat) continue;
+    for (const [m, k] of [[parcaBacaklari, p.so.ref], [hatBacaklari, p.hat]]) { const l = m.get(k); if (l) l.push(p); else m.set(k, [p]); }
+  }
+  const bacaklari = (so) => parcaBacaklari.get(so.ref) ?? [];
+  const disAnahtar = (so) => tur(so) === 'baglanti' && ANAHTAR_UCU.test(so.deger ?? '');
+  const besleme = (p) => p.tur === 'power_in' && !CIKIS.test(yalin(p.ad)) && ['entegre', 'bilinmiyor'].includes(tur(p.so));
+
+  /** Toprağa çeken bir transistörün ucu: buradan gelen diyot röle, motor ya da zilin koruma diyodudur, besleme yolu değildir. */
+  const anahtarlanan = (hat) => (hatBacaklari.get(hat) ?? []).some((p) => ['mosfet', 'bjt', 'transistor'].includes(tur(p.so)) && /^[CD]\d*$/i.test(yalin(p.ad)) && bacaklari(p.so).some((q) => /^[ES]\d*$/i.test(yalin(q.ad)) && adindanGerilim(q.hat.ad) === 0));
+
+  /** Bu hattı besleyebilecek parçalar: { p: hatta bakan bacak, q: gerilimin girdiği bacak, sira } */
+  const besleyenler = (hat) => {
+    const l = [];
+    for (const p of hatBacaklari.get(hat) ?? []) {
+      const t = tur(p.so), ot = bacaklari(p.so).filter((q) => q.hat !== hat && !topraktir(q.hat));
+      if (t === 'entegre' || t === 'bilinmiyor') {
+        if (p.tur !== 'power_out' && !CIKIS.test(yalin(p.ad))) continue;
+        const g = ot.filter((q) => GIRIS.test(yalin(q.ad))), q = g.find((x) => /IN|VI/i.test(x.ad)) ?? g[0] ?? ot.find((x) => x.tur === 'power_in');
+        if (q) l.push({ p, q, sira: 0 });
+      } else if (['bobin', 'boncuk', 'sigorta', 'kopru', 'anahtar'].includes(t) || disAnahtar(p.so) || (t === 'direnc' && direncOku(p.so.deger) !== null && direncOku(p.so.deger) <= EN_BUYUK_SERI)) { if (new Set(ot.map((q) => q.hat)).size === 1) l.push({ p, q: ot[0], sira: 1 }); }
+      else if (t === 'diyot') { if (/^(K|C|KATHODE|CATHODE|-)$/i.test(yalin(p.ad))) for (const q of ot) if (/^(A|ANODE|\+)$/i.test(yalin(q.ad)) && !anahtarlanan(q.hat)) l.push({ p, q, sira: 2 }); }
+      else if (t === 'mosfet') { if (/^[DS]\d*$/i.test(yalin(p.ad))) { const q = ot.find((x) => /^[DS]\d*$/i.test(yalin(x.ad)) && yalin(x.ad)[0].toUpperCase() !== yalin(p.ad)[0].toUpperCase()); if (q) l.push({ p, q, sira: 2 }); } }
+    }
+    return l.sort((x, y) => x.sira - y.sira);
+  };
+  const giris = (hat) => (hatBacaklari.get(hat) ?? []).find((p) => tur(p.so) === 'pil') ?? (hatBacaklari.get(hat) ?? []).find((p) => tur(p.so) === 'baglanti' && !YUK_UCU.test(p.so.deger ?? '')) ?? null;
+  /** Geriye doğru arama. Hattın kendi ucu ancak onu besleyen parça yoksa giriş sayılır: 3,3 V hattındaki program ucu giriş değildir. */
+  const ara = (hat, gorulen) => {
+    if (gorulen.size > EN_COK_ADIM) return null;
+    const l = besleyenler(hat).filter((x) => !gorulen.has(x.q.hat));
+    // Boncuk ya da sigorta iki yönlüdür: hatta besleme ucu varsa gerilim oradan gelir, öteki yana gidilmez
+    const uc = (hatBacaklari.get(hat) ?? []).find((p) => tur(p.so) === 'pil' || (tur(p.so) === 'baglanti' && !disAnahtar(p.so) && BESLEME_UCU.test(`${p.so.deger} ${p.so.sembol.libId}`) && !YUK_UCU.test(p.so.deger ?? '')));
+    const uctan = (p) => [{ hat: hat.ad, gerilim: adindanGerilim(hat.ad), parca: p.so, giren: null, cikan: p }];
+    for (const x of uc && l.every((y) => y.sira) ? [] : l) { const r = ara(x.q.hat, new Set([...gorulen, x.q.hat])); if (r) return [...r, { hat: hat.ad, gerilim: adindanGerilim(hat.ad), parca: x.p.so, giren: x.q, cikan: x.p }]; }
+    const g = uc ?? giris(hat); return g ? uctan(g) : null;
+  };
+  /** Hattaki parçaların en çok kullandığı toprak: yalıtımlı kartta siyah uç bölümün kendi toprağına değmelidir. */
+  const toprak = (hat) => {
+    const say = new Map();
+    for (const so of new Set((hatBacaklari.get(hat) ?? []).map((p) => p.so))) for (const h of new Set(bacaklari(so).map((q) => q.hat))) if (adindanGerilim(h.ad) === 0) say.set(h.ad, (say.get(h.ad) ?? 0) + 1);
+    return [...say].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
+  };
+  const hatNesnesi = new Map([...hatBacaklari.keys()].map((h) => [h.ad, h]));
+  const sonuc = [];
+  for (const [hat, l] of hatBacaklari) {
+    if (topraktir(hat)) continue;
+    const bitis = l.filter(besleme); if (!bitis.length) continue;
+    const adimlar = ara(hat, new Set([hat])); if (!adimlar) continue;
+    for (const a of adimlar) { a.toprak = toprak(hatNesnesi.get(a.hat)); a.darbeli = /^(SW|LX|PH)\d*$/i.test(yalin(a.cikan.ad)); }
+    adimlar.forEach((a, i) => { a.toprak ??= adimlar[i - 1]?.toprak ?? adimlar.slice(i + 1).find((x) => x.toprak)?.toprak ?? null; });   // hattında toprak yoksa komşu adımınki
+    sonuc.push({ hat: hat.ad, gerilim: adindanGerilim(hat.ad), adimlar, bitis });
+  }
+  return sonuc.sort((x, y) => y.bitis.length - x.bitis.length || x.hat.localeCompare(y.hat, 'tr', { numeric: true }));
+}
+
+return { gucYollari };
+})();
+
+// ===== src/arayuz/yol_ekrani.mjs
+__m["src/arayuz/yol_ekrani.mjs"] = (function () {
+// "Yol gösterme" ekranı: kartta dokunulan hattı, iki bacak arasındaki yolu ve gerilimin izlediği yolu yakar, yanında anlatır.
+const { hatGorunenAd } = __m["src/bulgu.mjs"];
+const { KartYolu, KOMSU_SINIRI } = __m["src/yol/kart_yolu.mjs"];
+const { gucYollari } = __m["src/yol/guc_yolu.mjs"];
+
+const RENKLER = ['#00A79D', '#E08A00', '#C2379B', '#3B7DD8', '#5E9E1F', '#B5542B', '#7A5BD0', '#A08400'];
+const YOL_RENGI = '#FF9F0A', EN_COK_SATIR = 60;
+const sayi = (v, n = 1) => v.toLocaleString('tr-TR', { maximumFractionDigits: n });
+const boyYaz = (v) => (v < 0.05 ? '0 mm' : `${sayi(v, v < 10 ? 2 : 1)} mm`);
+const katmanAdi = (k) => (k === 'F.Cu' ? 'üst yüz' : k === 'B.Cu' ? 'alt yüz' : /^In(\d+)\.Cu$/.test(k) ? `${/\d+/.exec(k)[0]}. iç katman` : k);
+const obek = (k) => (k === 'F.Cu' ? 'ust' : k === 'B.Cu' ? 'alt' : 'ic');
+const bas = (s) => s.charAt(0).toLocaleUpperCase('tr') + s.slice(1);
+const voltYaz = (g) => (g === null ? 'hat adından anlaşılmıyor' : `${sayi(g, 2)} V`);
+
+/** Yolun adımlarını sade cümlelere çevirir. */
+function yolCumleleri(adimlar) {
+  const l = [];
+  for (const a of adimlar) {
+    if (a.tip === 'iz') l.push(`${bas(katmanAdi(a.katman))}de ${boyYaz(a.boy)} iz (en dar yeri ${sayi(a.enDar, 2)} mm).`.replace('katmande', 'katmanda'));
+    else if (a.tip === 'dolgu') l.push(`${bas(katmanAdi(a.katman))}de bakır dolgudan geçer (kuş uçuşu ${boyYaz(a.boy)}).`.replace('katmande', 'katmanda'));
+    else if (a.tip === 'gecis' && a.once && a.sonra && a.once !== a.sonra) l.push(`Geçiş deliği: ${katmanAdi(a.once)} → ${katmanAdi(a.sonra)}.`);
+  }
+  return l;
+}
+
+class YolEkrani {
+  /** @param {{el: Function, $: Function, cizim: object, kartiAc: Function}} arac kartiAc(): çizimi kart görünümüne alır */
+  constructor(arac) { Object.assign(this, arac); this.sonuc = null; this.kipler = null; this.guc = []; }
+
+  /** Yeni proje açıldı. */
+  kur(sonuc) {
+    this.sonuc = sonuc; this._ag = null; this.guc = []; this.kipler = null; this.cizim.vurgu = null;
+    const kart = sonuc?.kart && sonuc.kartSonuc?.ic, { $, el } = this;
+    $('yol-arac').hidden = !kart; $('yol').hidden = true;
+    if (!kart) return;
+    if (sonuc.baglanti) this.guc = gucYollari(sonuc.baglanti);
+    const hedef = (y) => [...new Set(y.bitis.map((p) => p.so.ref))];
+    $('guc-sec').hidden = !this.guc.length;
+    $('guc-sec').replaceChildren(el('option', { value: '' }, 'Gerilimin yolunu göster…'), ...this.guc.map((y, i) => { const h = hedef(y); return el('option', { value: String(i) }, `${hatGorunenAd(y.hat)} → ${h.slice(0, 4).join(', ')}${h.length > 4 ? ` ve ${h.length - 4} parça` : ''}`); }));
+    const adlar = new Set([...sonuc.kart.kiliflar.map((k) => k.ref).filter((r) => r && !r.startsWith('#')), ...sonuc.kart.kiliflar.flatMap((k) => k.uclar.map((u) => u.hat)).filter(Boolean).map(hatGorunenAd)]);
+    $('yol-adlar').replaceChildren(...[...adlar].sort((a, b) => a.localeCompare(b, 'tr', { numeric: true })).map((a) => el('option', { value: a })));
+    $('yol-ara').value = '';
+  }
+  get ag() { return (this._ag ??= new KartYolu(this.sonuc.kart, this.sonuc.kartSonuc.ic)); }
+
+  kapat(ciz = true) {
+    if (!this.kipler && !this.cizim.vurgu) return;
+    this.kipler = null; this.cizim.vurgu = null; this.$('yol').hidden = true; this.$('guc-sec').value = '';
+    if (ciz) this.cizim.ciz();
+  }
+
+  /** Karta dokunuldu. @returns {boolean} bakır bulundu mu */
+  dokun(x, y, pay) {
+    if (!this.sonuc?.kart) return false;
+    const b = this.ag.bul(x, y, pay, (k) => this.cizim.katman[obek(k)]);
+    if (!b) return false;   // parmak kayınca seçim kaybolmasın; vurgu düğmeyle kapanır
+    const k = this.kipler;
+    if (b.uc && k?.tur === 'hat' && k.bas && k.hat === b.hat && b.uc !== k.bas) this.hatGoster(b.hat, k.bas, b.uc); else this.hatGoster(b.hat, b.uc, null);
+    return true;
+  }
+
+  ara(metin) {
+    const m = metin.trim(); if (!m) return;
+    const kucuk = m.toLocaleLowerCase('tr'), kilif = this.sonuc.kart.kiliflar.find((k) => k.ref?.toLocaleLowerCase('tr') === kucuk);
+    if (kilif) { this.parcaGoster(kilif); return; }
+    const adlar = [...this.ag.hatlar.keys()], hat = adlar.find((h) => hatGorunenAd(h).toLocaleLowerCase('tr') === kucuk || h.toLocaleLowerCase('tr') === kucuk) ?? adlar.find((h) => h.toLocaleLowerCase('tr').includes(kucuk));
+    if (hat) this.hatGoster(hat, null, null, true); else this._panel(`"${m}" bulunamadı`, [this.el('p', {}, 'Kartta bu adda bir parça ya da hat yok. Parça adını (örnek: U3) ya da hat adını (örnek: GND) yazın.')]);
+  }
+
+  ucBilgisi(u) { return this.sonuc.baglanti?.bilesenler.get(u.kilif?.ref ?? u.ad.split('.')[0])?.bacaklar.get(u.numara)?.[0] ?? null; }
+  ucAdi(u, uzun = false) {
+    const p = this.ucBilgisi(u), ref = u.ad.slice(0, u.ad.lastIndexOf('.'));
+    return `${ref}, ${u.numara || 'numarasız'}. bacak${p && p.ad && p.ad !== '~' && p.ad !== u.numara ? ` (${p.ad.replace(/~\{([^}]*)\}/g, '$1')})` : ''}${uzun && p?.so.deger ? `, ${p.so.deger}` : ''}`;
+  }
+
+  _panel(baslik, icerik) {
+    const { $, el } = this; $('yol').hidden = false;
+    $('yol').replaceChildren(el('div', { class: 'yol-bas' }, el('h3', {}, baslik), el('button', { type: 'button', class: 'dugme ince', onclick: () => this.kapat() }, 'Vurguyu kapat')), ...icerik.filter(Boolean));
+  }
+  _hatCiz(v, hat, renk = null, soluk = 1) {
+    const e = this.ag.hatlar.get(hat); if (!e) return;
+    const g = new Set();
+    for (const o of e.ogeler) {
+      if (g.has(o.kimlik)) continue; g.add(o.kimlik);
+      if (o.tip === 'iz') v.yollar.push({ o: obek(o.katman), iz: o.kimlik, en: o.kimlik.en, renk, soluk });
+      else if (o.tip === 'gecis') v.gecisler.push({ x: o.kimlik.x, y: o.kimlik.y, r: o.kimlik.cap / 2, d: o.kimlik.delik / 2, renk });
+    }
+    for (const f of e.dolgular) v.dolgular.push({ o: obek(f.katman), noktalar: f.dizin.pts, renk, soluk });
+    for (const u of e.uclar) v.uclar.set(u, renk);
+  }
+  _bosVurgu() { return { yollar: [], gecisler: [], dolgular: [], uclar: new Map(), cizgiler: [], etiketler: [] }; }
+  _goster(v, noktalar = null) {
+    this.kartiAc(); this.cizim.vurgu = v;
+    if (noktalar?.length) this.cizim.sigdir(noktalar); else this.cizim.ciz();
+  }
+
+  parcaGoster(kilif) {
+    const { el } = this; this.kipler = { tur: 'parca' };
+    const so = this.sonuc.baglanti?.bilesenler.get(kilif.ref)?.sembolOrnekleri[0], v = this._bosVurgu();
+    for (const u of kilif.uclar) v.uclar.set(u, YOL_RENGI);
+    const x = kilif.uclar.map((u) => u.x), y = kilif.uclar.map((u) => u.y);
+    if (x.length) v.etiketler.push({ x: (Math.min(...x) + Math.max(...x)) / 2, y: Math.min(...y), s: kilif.ref, renk: YOL_RENGI });
+    this._panel(`${kilif.ref}${so?.deger ? ` (${so.deger})` : ''}`, [el('p', {}, 'Yolunu görmek istediğiniz bacağa dokunun:'),
+      el('ul', { class: 'yol-uclar' }, ...kilif.uclar.filter((u) => u.hat && u.ogeler?.length).slice(0, 300).map((u) => el('li', {}, el('button', { type: 'button', class: 'dugme ince', onclick: () => this.hatGoster(u.hat, u, null, true) }, `${u.numara}${this.ucBilgisi(u)?.ad && this.ucBilgisi(u).ad !== '~' && this.ucBilgisi(u).ad !== u.numara ? ` ${this.ucBilgisi(u).ad.replace(/~\{([^}]*)\}/g, '$1')}` : ''}: ${hatGorunenAd(u.hat)}`))))]);
+    this._goster(v, kilif.uclar.map((u) => [u.x, u.y]));
+  }
+
+  /** @param {object|null} ilk başlangıç bacağı @param {object|null} son varış bacağı */
+  hatGoster(hat, ilk = null, son = null, odakla = false) {
+    const { el } = this, o = this.ag.ozet(hat), e = this.ag.hatlar.get(hat), v = this._bosVurgu(); if (!o) return;
+    this.kipler = { tur: 'hat', hat, bas: ilk, son }; this.$('guc-sec').value = '';
+    this._hatCiz(v, hat, null, son ? 0.35 : 1);
+    const ozet = el('p', {}, [o.iz ? `Toplam ${boyYaz(o.boy)} iz, en dar yeri ${sayi(o.enDar, 2)} mm` : 'Bu hatta iz yok', o.gecis ? `${o.gecis} geçiş deliği` : null, `${o.uc} bacak`, o.dolgu.length ? `bakır dolgu: ${o.dolgu.map(katmanAdi).join(', ')}` : null].filter(Boolean).join(', ') + '.');
+    const icerik = [ozet]; let noktalar = e.uclar.map((u) => [u.x, u.y]);
+    if (ilk) {
+      const yollar = this.ag.yollar(hat, ilk); v.etiketler.push({ x: ilk.x, y: ilk.y, s: 'A', renk: YOL_RENGI }); v.uclar.set(ilk, YOL_RENGI);
+      icerik.push(el('p', {}, el('b', {}, 'A: '), this.ucAdi(ilk, true)));
+      if (son) { noktalar = [[ilk.x, ilk.y], [son.x, son.y]]; icerik.push(...this._yolAnlat(v, hat, ilk, son, yollar, noktalar)); }
+      icerik.push(this._ucListesi(hat, ilk, son, yollar));
+    } else icerik.push(this._ucListesi(hat, null, null, null));
+    if (!son) icerik.push(this._komsuListesi(hat, null, 'Bu hattın yanındaki hatlar'));
+    this._panel(`Hat: ${hatGorunenAd(hat)}`, icerik);
+    this._goster(v, odakla || son ? noktalar : null);
+  }
+
+  _yolAnlat(v, hat, ilk, son, yollar, noktalar) {
+    const { el } = this, z = yollar.get(son), kopuk = this.sonuc.kartSonuc.ham?.baglanmamis?.get(hat);
+    v.uclar.set(son, YOL_RENGI); v.etiketler.push({ x: son.x, y: son.y, s: 'B', renk: YOL_RENGI });
+    const bNotu = el('p', {}, el('b', {}, 'B: '), this.ucAdi(son, true));
+    if (!z) return [bNotu, el('p', { class: 'yol-uyari' }, kopuk ? 'A ile B arasında bakır yok: bu hattın çizimi kartta bitmemiş.' : 'A ile B arasındaki bakır izlenemedi (dolgudan dolguya geçiyor olabilir).')];
+    const adimlar = this.ag.adimlar(z), izler = [];
+    for (const a of adimlar) {
+      if (a.tip === 'iz') for (const p of a.parcalar) { v.cizgiler.push({ o: obek(a.katman), en: p.en, noktalar: p.noktalar, renk: YOL_RENGI }); izler.push(p.iz); noktalar.push(...p.noktalar); }
+      else if (a.tip === 'dolgu') { v.cizgiler.push({ o: obek(a.katman), en: 0.15, noktalar: a.noktalar, renk: YOL_RENGI, kesik: true }); }
+      else if (a.tip === 'gecis') v.gecisler.push({ x: a.x, y: a.y, r: a.cap / 2, d: a.delik / 2, renk: YOL_RENGI });
+    }
+    const c = yolCumleleri(adimlar), degisim = adimlar.filter((a) => a.tip === 'gecis' && a.once && a.sonra && a.once !== a.sonra).length;
+    return [bNotu,
+      el('p', { class: 'yol-sonuc' }, `Yol: ${boyYaz(z.boy)} iz${z.dolguBoyu ? `, ayrıca dolguda yaklaşık ${boyYaz(z.dolguBoyu)}` : ''}${degisim ? `, ${degisim} kez katman değiştirir` : ''}.`),
+      c.length ? el('ol', { class: 'yol-adim' }, ...c.map((x) => el('li', {}, x))) : null,
+      el('p', { class: 'yol-olc' }, el('b', {}, 'Bu yol koptu mu? '), 'Kartın enerjisini kesin, pili çıkarın. Ölçü aletini sesli kısa devre kademesine alın; bir ucunu A’ya, ötekini B’ye değdirin. Ses çıkmazsa yol kopuktur.'),
+      izler.length ? this._komsuListesi(hat, izler, 'Bu yolun yanından ve üstünden geçenler') : null];
+  }
+
+  _ucListesi(hat, ilk, son, yollar) {
+    const { el } = this, l = this.ag.hatlar.get(hat).uclar.filter((u) => u !== ilk && u !== son).map((u) => ({ u, z: yollar?.get(u) ?? null }));
+    if (!l.length) return null;
+    if (yollar) l.sort((a, b) => (a.z ? a.z.boy + a.z.dolguBoyu : Infinity) - (b.z ? b.z.boy + b.z.dolguBoyu : Infinity));
+    return el('details', { open: !son }, el('summary', {}, ilk ? (son ? 'Başka bir bacağa giden yol' : 'Nereye giden yolu görmek istersiniz? (kartta dokunabilirsiniz)') : `Bağlı bacaklar (${l.length})`),
+      el('ul', { class: 'yol-uclar' }, ...l.slice(0, EN_COK_SATIR).map(({ u, z }) => el('li', {}, el('button', { type: 'button', class: 'dugme ince', onclick: () => (ilk ? this.hatGoster(hat, ilk, u) : this.hatGoster(hat, u)) }, this.ucAdi(u) + (yollar ? (z ? `: ${z.dolguBoyu ? 'yaklaşık ' : ''}${boyYaz(z.boy + z.dolguBoyu)}` : ': bakırla izlenemedi') : ''))))),
+      l.length > EN_COK_SATIR ? el('p', { class: 'ac-not' }, `… ve ${l.length - EN_COK_SATIR} bacak daha.`) : null);
+  }
+
+  _komsuListesi(hat, izler, baslik) {
+    const { el } = this, k = this.ag.komsular(hat, izler), satir = (x, m) => el('li', {}, el('button', { type: 'button', class: 'dugme ince', onclick: () => this.cizim.odakla(x.x, x.y) }, `${hatGorunenAd(x.hat)}${x.ad ? ` (${x.ad})` : ''}`), ' ', m);
+    if (!k.yan.length && !k.capraz.length) return null;
+    return el('details', {}, el('summary', {}, `${baslik} (${k.yan.length + k.capraz.length})`),
+      k.yan.length ? [el('p', {}, `Aynı katmanda ${sayi(KOMSU_SINIRI)} mm’den yakın; lehim ya da kir burada kısa devre yapabilir:`), el('ul', { class: 'yol-komsu' }, ...k.yan.slice(0, 20).map((x) => satir(x, `${sayi(Math.max(0, x.aciklik), 2)} mm, ${katmanAdi(x.katman)}`)))] : null,
+      k.capraz.length ? [el('p', {}, 'Başka katmanda üstünden ya da altından geçen:'), el('ul', { class: 'yol-komsu' }, ...k.capraz.slice(0, 20).map((x) => satir(x, katmanAdi(x.katman))))] : null);
+  }
+
+  gucGoster(no) {
+    const { el } = this, y = this.guc[no]; if (!y) { this.kapat(); return; }
+    this.kipler = { tur: 'guc', no }; const v = this._bosVurgu(), noktalar = [], uc = new Map();
+    for (const k of this.sonuc.kart.kiliflar) for (const u of k.uclar) { const a = `${k.ref}.${u.numara}`; if (!uc.has(a)) uc.set(a, u); }
+    const satirlar = y.adimlar.map((a, i) => {
+      const renk = RENKLER[i % RENKLER.length], u = uc.get(`${a.cikan.so.ref}.${a.cikan.numara}`); this._hatCiz(v, a.hat, renk);
+      if (u) { v.etiketler.push({ x: u.x, y: u.y, s: `${i + 1}`, renk }); noktalar.push([u.x, u.y]); }
+      return el('li', { style: `--r:${renk}` }, el('div', {}, el('b', {}, `${a.parca.ref}${a.parca.deger ? ` (${a.parca.deger})` : ''}`), i ? ' parçasından geçer, ' : ' ucundan girer, ', `"${hatGorunenAd(a.hat)}" hattına çıkar.`),
+        el('div', { class: 'yol-olcum' }, 'Ölçme yeri: ', u ? el('button', { type: 'button', class: 'dugme ince', onclick: () => this.cizim.odakla(u.x, u.y) }, `${a.cikan.so.ref}, ${a.cikan.numara}. bacak`) : `${a.cikan.so.ref}, ${a.cikan.numara}. bacak (kartta yok)`, a.darbeli ? ' Burada gerilim hızla açılıp kapanır; ölçü aletinde sabit değer okunmaz' : ` Beklenen gerilim: ${voltYaz(a.gerilim)}`, a.toprak ? `. Siyah uç: ${hatGorunenAd(a.toprak)}.` : '.'));
+    });
+    const hedef = [...new Set(y.bitis.map((p) => p.so.ref))];
+    for (const p of y.bitis) { const u = uc.get(`${p.so.ref}.${p.numara}`); if (u) noktalar.push([u.x, u.y]); }
+    this._panel(`${hatGorunenAd(y.hat)} gerilimi nereden geliyor?`, [el('ol', { class: 'yol-guc' }, ...satirlar), el('p', {}, el('b', {}, 'Beslediği parçalar: '), hedef.join(', '), '.'),
+      el('p', { class: 'yol-olc' }, el('b', {}, 'Nasıl aranır? '), 'Ölçü aletini doğru gerilim kademesine alın. Siyah ucu adımda yazan toprağa, kırmızı ucu sırayla 1, 2, 3 … numaralı noktalara değdirin. Gerilimin ilk kaybolduğu numaradaki parçaya ve ondan önceki yola bakın. Ölçerken iki bacağı birden değdirip kısa devre yapmayın; şebeke gerilimi olan karta enerjiliyken dokunmayın.'),
+      el('p', { class: 'ac-not' }, 'Yol şemadan çıkarıldı. Beklenen gerilim hattın adından okunur; ölçülen değerin yerini tutmaz.')]);
+    this._goster(v, noktalar);
+  }
+}
+
+return { katmanAdi, yolCumleleri, YolEkrani };
 })();
 
 // ===== src/arayuz/kabuk.mjs
@@ -19185,6 +19739,7 @@ const { uretimOku } = __m["src/uretim/uretim_oku.mjs"];
 const { parcalariOku, pdfleriOku, lisansMetni } = __m["src/arayuz/ucboyut.mjs"];
 const { metinRapor, karar, yerMetni, kutuMetni, obekAnahtari, guvenAciklamasi, guvenSatiri, guvenEtiketi, nedenBasligi, GRUP_ADI, GUVENCE_NOTU } = __m["src/arayuz/rapor.mjs"];
 const { Cizim, semaSahnesi, kartSahnesi } = __m["src/arayuz/cizim.mjs"];
+const { YolEkrani } = __m["src/arayuz/yol_ekrani.mjs"];
 const { kabukVar, kabuktanKlasor, kabukKaydi, kabuktaKopyala, kabuktaYazdir, kabugaBaglan, kabugaHazir, guncellemeyiDenetle, yeniSurumeGec, yeniUygulamayiIndir } = __m["src/arayuz/kabuk.mjs"];
 const { projeleriCevir } = __m["src/cevir/cevir.mjs"];
 
@@ -19220,7 +19775,7 @@ const durum = {
   acik: new Set(),     // bütün satırları açılmış öbekler
   gorunum: null,       // 'kart' ya da sayfa örneği sıra numarası
 };
-let cizim = null;
+let cizim = null, yol = null;
 const sahneler = new Map();
 let indirYetenegi = null;
 
@@ -19429,7 +19984,7 @@ async function projeAc(dosyalar, { ornek = false, kok = null, secili = -1, basaD
     return;
   }
   Object.assign(durum, { dosyalar, sonuc, ornekMi: ornek, kok, secili: -1, acik: new Set(), gorunum: null });
-  sahneler.clear();
+  sahneler.clear(); yol?.kapat(false);
   ileti('');
   hepsiniCiz();
   const ilk = secili >= 0 && secili < sonuc.bulgular.length ? secili : (sonuc.bulgular.length ? 0 : -1);
@@ -19542,6 +20097,7 @@ function gorunumSecenekleri() {
 function gorunumAyarla(g, odak = null) {
   const s = durum.sonuc;
   if (g === null || g === undefined) g = s.proje.ornekler.length ? 0 : (s.kart ? 'kart' : null);
+  if (g !== 'kart') yol?.kapat(false);
   const degisti = durum.gorunum !== g;
   durum.gorunum = g;
   const bosMu = g === null;
@@ -19596,6 +20152,7 @@ function ayrintiCiz() {
       b.kaynak ? [el('dt', {}, 'Dayanak'), el('dd', { class: 'dayanak' }, b.kaynak)] : null));
 }
 function sec(no, kaydir = true) {
+  yol?.kapat(false);
   durum.secili = no;
   for (const d of document.querySelectorAll('#bulgu-listesi .satir')) { const secili = Number(d.dataset.no) === no; d.classList.toggle('secili', secili); if (secili) d.setAttribute('aria-current', 'true'); else d.removeAttribute('aria-current'); }
   ayrintiCiz();
@@ -19724,7 +20281,7 @@ function dosyalariCiz() {
 }
 
 function hepsiniCiz() {
-  dosyalariCiz(); ozetCiz(); paketCiz(); listeCiz(); gorunumSecenekleri(); eklerCiz(); yazdirCiz();
+  dosyalariCiz(); ozetCiz(); paketCiz(); listeCiz(); gorunumSecenekleri(); yol?.kur(durum.sonuc); eklerCiz(); yazdirCiz();
 }
 
 // ------------------------------------------------------------------ başlangıç
@@ -19750,6 +20307,9 @@ function olaylariBagla() {
   $('onceki').addEventListener('click', () => komsuSec(-1));
   $('sonraki').addEventListener('click', () => komsuSec(1));
   $('gorunum-sec').addEventListener('change', (e) => gorunumAyarla(e.target.value === 'kart' ? 'kart' : Number(e.target.value)));
+  $('guc-sec').addEventListener('change', (e) => { if (e.target.value === '') yol.kapat(); else yol.gucGoster(Number(e.target.value)); });
+  $('yol-form').addEventListener('submit', (e) => { e.preventDefault(); yol.ara($('yol-ara').value); });
+  $('yol-ara').addEventListener('change', (e) => { if ([...$('yol-adlar').options].some((o) => o.value === e.target.value)) yol.ara(e.target.value); });
   $('yakinlas').addEventListener('click', () => cizim.yakinlastir(1.5));
   $('uzaklas').addEventListener('click', () => cizim.yakinlastir(1 / 1.5));
   $('sigdir').addEventListener('click', () => cizim.tumunuGoster());
@@ -19803,6 +20363,8 @@ async function baslat(kayit = {}) {
     $('guncelleme-denetle').addEventListener('click', () => { $('guncelleme-durum').textContent = 'Denetleniyor…'; guncellemeyiDenetle(); });
   }
   cizim = new Cizim($('tuval'), renk);
+  yol = new YolEkrani({ el, $, cizim, kartiAc: () => { if (durum.gorunum !== 'kart') gorunumAyarla('kart'); } });
+  cizim.dokunuldu = (x, y, pay) => yol.dokun(x, y, pay);
   cizim.secildi = (no) => { sec(no, false); document.querySelector('#bulgu-listesi .satir.secili')?.scrollIntoView({ block: 'nearest' }); };
   olaylariBagla();
   dugmeleriGuncelle();
